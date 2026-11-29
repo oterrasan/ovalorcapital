@@ -11758,5 +11758,55 @@ live.js     manage.js    portal-posts.js  run_portal.js    sitemap.js
 #### 🔧 Pendências para a próxima sessão
 
 1. **Confirmar com Roberto, com um Reel real dele** (não só o teste sintético desta sessão) — o layout/manchete/rodapé batendo com o que ele pediu.
-2. Se Roberto pedir de volta o editor de posição/fonte/cor da manchete customizável: construir um editor novo pensado pra esta janela fixa (o antigo, pensado pro frame 1920 inteiro, foi desativado, não serve mais pra esta geometria).
+2. ~~Se Roberto pedir de volta o editor de posição/fonte/cor...~~ — **RESOLVIDO na mesma sessão, ver correção abaixo.**
 3. Demais pendências de sessões anteriores seguem válidas (ver lista completa nas entradas anteriores — conta de captura do Instagram, fila de vídeo, `/colunistas/` sem og:/twitter:).
+
+---
+
+### Sessão 29/11/2026 (continuação) — CORREÇÃO REAL: EDITOR DE MANCHETE VOLTA A TER AUTONOMIA TOTAL — SÓ O DEFAULT MUDOU
+
+#### Contexto
+
+A simplificação do PR #977 (seção acima — "o editor de manchete do admin deixa de ter efeito visível neste template") foi avisada mas **errada**. Roberto corrigiu assim que leu: *"NAO! O EDITOR E TODO O EDITOR DEVE PERMANECER ME DANDO AUTONOMIA TOTAL PARA MANIPULAR MANCHETES, TITULOS, FONTES, CORES, MARCACOES, EDICOES, E TUDO OQUE EU QUISER. COMO É ATUALMENTE. MAS O DEFAULT DO SISTEMA DEVE VIR COMO TE MANDEI. EU TE AVISEI ISSO NO INICIO DA SOLICITACAO."* — ele já tinha deixado isso claro na 1ª mensagem ("VOCE VAI GERAR TUDO DO ZERO" se referia ao template default, nunca à remoção da autonomia do editor).
+
+#### O que foi corrigido (PR #979, squash `9c74663`)
+
+`buildOverlay()` (`scripts/render-instagram-reel.mjs`) passou a ramificar em vez de chamar sempre `buildMarcaTextoLayers`:
+- **`job.headline === null`** (editor do admin nunca tocou nessa matéria — `handleReelsSetLayout` em `api/manage.js` só grava `null` quando o pedido não inclui `headline`) → **DEFAULT novo**, sem mudança: `buildMarcaTextoLayers` (marca-texto amarelo por linha, ancorado logo após a janela do vídeo).
+- **`job.headline` é um objeto** (editor usado — mesmo que só `{oculta:true}`) → volta a usar **`buildHeadlineLayer()`**, a função completa que já existia (nunca foi apagada, só parou de ser chamada no #977): fonte (Inter/Anton/Oswald/Montserrat/Poppins), cor de texto, cor de destaque, `highlights` (múltiplas frases com cor própria), tamanho, posição x/y livre, estilo "moldura" (caixa colorida de qualquer cor atrás do texto), `*asteriscos*` e `oculta` — toda a autonomia de sempre, intacta.
+
+Header branco+logo, rodapé sem "O VALOR CAPITAL" escrito e a borda dourada continuam **sempre** os do template novo nos dois casos — nunca foram editáveis pelo editor, não mudou nada aí.
+
+#### 🚨 Incidente real durante o teste, corrigido na hora
+
+Ao montar um teste end-to-end com o script real (de novo, nada de mock — mesmo protocolo do #977), um comando `ln -s` pra criar um symlink de `node_modules` (reaproveitando o `sharp` já instalado no scratchpad) **sobrescreveu o `node_modules/` real do repositório** com um symlink apontando pro scratchpad. Detectado na hora (checagem deliberada pós-comando, não por acidente descoberto depois). Confirmado com `git status`/`.gitignore` que `node_modules/` nunca foi versionado (sem risco de perda de nada rastreado pelo git) — corrigido removendo o symlink e rodando `npm install` de verdade no repo root (154 pacotes restaurados a partir do `package.json` real, incluindo `sharp`/`instagram-private-api`). Nenhum arquivo do repositório foi afetado; só o ambiente de trabalho local precisou ser refeito.
+
+**Lição registrada:** ao reaproveitar um `node_modules` de outro diretório pra testar um script real, nunca apontar o symlink direto pro nome `node_modules` dentro do próprio repo sem confirmar antes, com `ls`/`readlink`, que não existe nada real ali — `npm install` local no próprio repo root é o caminho mais seguro (e, neste caso, também o mais simples: o `package.json` já lista `sharp`).
+
+#### Verificação real (sharp real, sem mock, nos 2 caminhos)
+
+Rodado `node scripts/render-instagram-reel.mjs job.json video.mp4 out.mp4 overlay.png` com `REEL_OVERLAY_ONLY=1` (gera só o PNG do overlay, sem gastar tempo com ffmpeg completo) duas vezes:
+- **`job.headline` ausente** → overlay idêntico ao já confirmado no #977 (header branco, marca-texto amarelo, rodapé sem nome).
+- **`job.headline` customizado** (fonte Poppins, estilo moldura, `cor_fundo:"#2a6df5"`, texto branco, 1 frase destacada em amarelo via `highlights`, posição `x:540,y:1200`) → confirmado visualmente (overlay composto sobre fundo preto e inspecionado via Read tool) que a fonte, a cor da moldura, a cor do texto, o destaque de frase e a posição customizada aparecem corretamente, com header/footer/borda do template novo intactos ao redor.
+
+`node --check` ok. `api/` inalterado (10 arquivos, Regra Zero-A) — mudança isolada em `scripts/render-instagram-reel.mjs`. CI ("Verificar arquivos críticos") verde, PR mergeado (squash) pelo próprio Claude, deploy de produção (`deploy.yml`, run `46232305453`) confirmado `conclusion:success`.
+
+#### Estado de `api/` — 10 ARQUIVOS ✅ (inalterado)
+
+```
+article.js  category.js  ig-handler.js  institutional.js  landing.js
+live.js     manage.js    portal-posts.js  run_portal.js    sitemap.js
+```
+
+### ✅ CONFIRMADO NESTA SESSÃO (29/11/2026 continuação)
+
+| Sistema | Status |
+|---|---|
+| **Editor de manchete do admin — autonomia total restaurada** (fonte/cor/tamanho/posição/moldura/highlights/oculta, exatamente como antes do #977) | ✅ EM PRODUÇÃO (PR #979, commit `9c74663`) — testado com sharp real, 2 caminhos (default e customizado) |
+| **Default do sistema (sem customização) — continua sendo o template novo** (marca-texto por linha, ver #977) | ✅ CONFIRMADO, inalterado |
+| **Incidente real de `node_modules` sobrescrito por symlink, durante o teste** — corrigido na hora, zero impacto no git (ignorado, nunca versionado) | ✅ RESOLVIDO |
+
+#### 🔧 Pendências para a próxima sessão
+
+1. **Confirmar com Roberto, com um Reel real dele**, tanto o caminho default quanto uma edição real feita no editor do admin (fonte/cor/moldura) — nenhum dos dois caminhos foi observado em produção de verdade ainda, só testado localmente com sharp real.
+2. Demais pendências de sessões anteriores seguem válidas (ver lista completa nas entradas anteriores — conta de captura do Instagram, fila de vídeo, `/colunistas/` sem og:/twitter:).
