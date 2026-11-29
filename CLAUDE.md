@@ -11808,5 +11808,42 @@ live.js     manage.js    portal-posts.js  run_portal.js    sitemap.js
 
 #### 🔧 Pendências para a próxima sessão
 
-1. **Confirmar com Roberto, com um Reel real dele**, tanto o caminho default quanto uma edição real feita no editor do admin (fonte/cor/moldura) — nenhum dos dois caminhos foi observado em produção de verdade ainda, só testado localmente com sharp real.
+1. ~~Confirmar com Roberto, com um Reel real dele...~~ — **resolvido parcialmente nesta mesma sessão, ver entrada abaixo**: Roberto testou de verdade (editou um Reel no admin) e reportou que nada estava funcionando — achado um bug real diferente, não relacionado ao template em si.
 2. Demais pendências de sessões anteriores seguem válidas (ver lista completa nas entradas anteriores — conta de captura do Instagram, fila de vídeo, `/colunistas/` sem og:/twitter:).
+
+---
+
+### Sessão 29/11/2026 (continuação 2) — 🔴 CAUSA RAIZ REAL: FILA DE RENDER DE REELS TRAVADA — 584 CANDIDATOS, SÓ 4 ELEGÍVEIS, NENHUM ERA ALCANÇADO
+
+#### Contexto
+
+Logo depois do fix do editor de manchete (PR #979) ser confirmado funcionando tecnicamente (ver entrada acima), Roberto testou de verdade — editou um Reel no admin — e reportou, com razão de estar bravo: *"Você fez alguma merda! Não funciona nem o que pedi pra você fazer de novo, nem o que tinha de antigo!"*
+
+#### Investigação real (nunca suposição)
+
+Confirmado, com evidência real (curl direto na REST API do Supabase, mesma chave service_role já documentada neste arquivo — este sandbox teve acesso de rede direto a produção nesta sessão, diferente do bloqueio documentado em sessões anteriores):
+
+- **584 posts** têm algum `instagram_reel_template` em `metrics` (status publicado/pendente).
+- Desses: **483 em `"captured"`** (vídeo baixado, aguardando `reels_set_source` escolher — nunca elegível pra renderizar), **83 em `"ready"`** (já renderizado, só falta publicar — também nunca elegível pra renderizar de novo), e só **4 em `"pending"`** — os únicos que `handleReelsRenderJob` (`api/manage.js`) de fato pode escolher agora.
+
+**Causa raiz**: a query SQL dessa função nunca filtrava por status do template — só "tem algum template" — e cortava em `.limit(500)`, ordenado por `updated_at` ascendente (mais antigo primeiro). Com 483+83=566 candidatos que **nunca** seriam escolhidos de qualquer forma (e 566 > 500), os `"captured"`/`"ready"` mais antigos sempre enchiam o limit inteiro inteiro — empurrando os 4 `"pending"` reais (sempre os mais recentes, por terem acabado de ser enfileirados/editados) pra fora do corte. Isso incluía exatamente os 2 casos da reclamação de Roberto: uma edição manual dele no admin feita segundos antes do job rodar ("o que pedi de novo") e um `pending` antigo que já estava esperando há horas ("o que tinha de antigo") — os dois ficavam igualmente invisíveis pra função, sempre.
+
+Confirmado o bug de forma determinística: reproduzida a query exata via `curl` direto contra a REST API do Supabase, sem o filtro novo → `content-range: 0-0/584` (confirma os 584 candidatos reais); com o filtro de status adicionado → `content-range: 0-3/4`, retornando exatamente os 4 `pending` reais (incluindo os 2 dos exemplos de Roberto).
+
+#### Fix (PR #981)
+
+`api/manage.js`, `handleReelsRenderJob` — adicionado `.in("metrics->instagram_reel_template->>status", ["pending", "error", "processing"])` antes do `.limit(500)`, filtrando pelo status do template já na query SQL, não só no filtro de elegibilidade em JS que já existia logo depois (e que nunca tinha chance de rodar nos itens certos, porque eles nunca chegavam a entrar no array `candidates` pra começo de conversa).
+
+**⚠️ Nota de transparência**: verificado tecnicamente (`node --check`, teste real da query contra produção via curl), mas a confirmação final — rodar o workflow de verdade e ver os 2 Reels de exemplo de Roberto avançarem — depende do próximo ciclo real do `instagram-auto.yml`, ainda não observado após o deploy.
+
+#### Estado de `api/` — 10 ARQUIVOS ✅ (inalterado)
+
+```
+article.js  category.js  ig-handler.js  institutional.js  landing.js
+live.js     manage.js    portal-posts.js  run_portal.js    sitemap.js
+```
+
+#### 🔧 Pendências para a próxima sessão
+
+1. **Confirmar com Roberto, no próximo ciclo real do workflow**, que os Reels pendentes (inclusive o que ele editou) avançam de verdade — o fix foi verificado contra a query real de produção, mas não observado rodando um ciclo completo do `instagram-auto.yml` ainda.
+2. Demais pendências de sessões anteriores seguem válidas (conta de captura do Instagram, fila de vídeo, `/colunistas/` sem og:/twitter:).
