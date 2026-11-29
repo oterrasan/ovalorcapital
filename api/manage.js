@@ -2395,12 +2395,35 @@ async function handleReelsRenderJob(req, res, body) {
   // Fix: filtra por instagram_reel_template presente ANTES do limit — o
   // pool real de candidatos é pequeno (dezenas, não milhares), então um
   // limit generoso já cobre folga de sobra sem custo de performance.
+  //
+  // 29/11/2026 — 🔴 MESMO BUG, EM SENTIDO INVERTIDO, VOLTOU A ACONTECER —
+  // Roberto: "Você fez alguma merda! Não funciona nem o que pedi pra você
+  // fazer de novo, nem o que tinha de antigo!" Confirmado com dado real de
+  // produção (REST direto no Supabase, não suposição): 584 posts tinham
+  // ALGUM instagram_reel_template (publicado/pendente), mas só 4 estavam
+  // de fato em status "pending" (elegíveis pro filtro de JS abaixo) — 483
+  // em "captured" (vídeo baixado, aguardando reels_set_source escolher ele;
+  // NUNCA elegível aqui) e 83 em "ready" (já renderizado, só falta
+  // publicar; também nunca elegível aqui). A query SQL não filtrava por
+  // status do template — só por "tem algum template" — então o
+  // `.limit(500)` pegava os 500 mais ANTIGOS (ordenados por updated_at
+  // ASC) sem distinguir "nunca vai ser escolhido" de "pode ser escolhido
+  // agora". Com 483+83=566 > 500, pelo menos 66 "captured"/"ready" mais
+  // antigos sempre enchiam o limit inteiro, empurrando os 4 "pending"
+  // reais (sempre os mais RECENTES, por serem acabados de enfileirar/
+  // editar) pra fora do corte — inclusive uma edição manual de Roberto no
+  // admin, feita segundos antes do job rodar ("o que pedi de novo") e um
+  // pending antigo que já estava esperando há horas ("o que tinha de
+  // antigo"). Fix: filtra por status do template ANTES do limit — reduz
+  // o pool pra só o que o filtro de JS abaixo pode de fato escolher
+  // (pending/error/processing), testado contra produção real (584 -> 4).
   const staleBefore = new Date(Date.now() - 2 * 3600 * 1000).toISOString();
   const { data: candidates, error } = await supabase
     .from("posts")
     .select("id,titulo,imagem,conteudo,comentario_fixado,user_tags,subcategoria,video_url,metrics,status,ig_account_id,published_at,created_at,updated_at")
     .in("status", ["publicado", "pendente"])
     .not("metrics->instagram_reel_template", "is", null)
+    .in("metrics->instagram_reel_template->>status", ["pending", "error", "processing"])
     .order("updated_at", { ascending: true })
     .limit(500);
   if (error) throw error;
