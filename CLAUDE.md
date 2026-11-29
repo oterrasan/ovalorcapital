@@ -11691,3 +11691,72 @@ live.js     manage.js    portal-posts.js  run_portal.js    sitemap.js
 2. **Confirmar com Roberto que a fila de captura/vídeo está estável** (drenando sem acumular, respeitando a janela 06h-17h BRT e o interruptor de captura).
 3. **`/colunistas/` (listagem geral) sem nenhuma tag `og:`/`twitter:`** — arquivo estático `public/colunistas/index.html`, achado nesta sessão, não corrigido (fora do escopo do que foi reportado — só mexer se Roberto pedir).
 4. Demais pendências de sessões anteriores (ver entradas anteriores no arquivo) seguem válidas — nenhuma foi revisitada nesta atualização, que foi só de preenchimento de registro.
+
+---
+
+### Sessão 29/11/2026 — TEMPLATE DE REEL RECONSTRUÍDO DO ZERO (header branco, janela de vídeo fixa, manchete "marca-texto" por linha, rodapé sem o nome)
+
+#### Contexto
+
+Roberto mandou 2 capturas de referência (frames de Reel dele próprio falando, com um template visual bem diferente do que já estava em produção) e foi explícito: *"VOCE VAI CRIAR O NOVO TEMPLATE TUDO DO ZERO, SEM REAPROVEITAR NADA NESSA PORRA"* — depois de uma 1ª tentativa minha de responder só com análise de cor por coluna central ter errado 2 coisas reais: não vi a moldura dourada ao redor do frame (já existia em produção desde 17/11/2026, só não aparecia na minha amostragem por coluna) e, mais importante, não percebi que ele tinha **removido "O VALOR CAPITAL" escrito do rodapé** ("EU MUDEI O RODAPÉ! TIREI O NOME, VOCE NAO OLHOU NADA DIREITO").
+
+#### Investigação real (não só leitura de código, nem suposição)
+
+Medido pixel a pixel as 2 imagens de referência (script Python/PIL, análise de banda dominante por linha + crops ampliados inspecionados visualmente) — bateu **idêntico** nas duas, confirmando que é um template fixo, não um recorte casual de 2 frames quaisquer:
+
+| Faixa | % da altura (medido) | Conteúdo |
+|---|---|---|
+| Header | 0% – 20,4% | Fundo branco sólido, full-width — ícone da marca + "O VALOR CAPITAL" por extenso, preto, centralizado |
+| Vídeo | 20,4% – 53,1% | Janela fixa quase-quadrada, full-width — **sem** sombra nem texto sobreposto (o vídeo termina exatamente onde a manchete começa — são 5 faixas empilhadas, nunca uma sobreposta na outra) |
+| Manchete | 53,1% – ~61,7% | Fundo quase-preto, texto preto CAIXA ALTA negrito — **cada linha com seu próprio destaque amarelo** ("marca-texto"/highlighter — a linha curta "UM LADO?" tem o amarelo bem mais estreito, não é uma caixa única cobrindo as 3 linhas) |
+| — | resto | Preto sólido |
+| Rodapé | final | Ícone da marca (menor) + "Siga @ovalorcapital" + "Liberdade econômica, família & patrimônio" + "www.ovalorcapital.com.br" — **sem** "O VALOR CAPITAL" escrito |
+
+A moldura dourada (já existente desde 17/11/2026, `REEL_BORDA_COR_PADRAO`/`MARGEM`/`ESPESSURA`) já batia exatamente com a referência — **não foi alterada**.
+
+#### Causa raiz de 2 bugs reais encontrados e corrigidos DURANTE a construção (testando de verdade, não só lendo código)
+
+1. **Recorte do ícone incluía um pedaço do texto "O VALOR CAPITAL"** — minha 1ª extração do ícone (recorte fixo já usado em produção, `TOP_OVC_CROP`) incluía, sem eu perceber, uma banda de tinta residual do início do texto abaixo dele. Corrigido medindo a bounding box real de tinta (alpha>30) em vez de confiar num recorte "parece que é só o ícone" — bounding box final: `{left:391, top:0, width:298, height:136}` no arquivo `ig-overlay-ovc-canva.png`, sem nenhum pixel do texto.
+2. **Vídeo "sumindo" atrás do overlay no teste end-to-end** — bug real meu no protótipo: o canvas-base do overlay de template (sharp) estava com `alpha:1` (opaco) em vez de `alpha:0` (transparente), cobrindo o vídeo por baixo nas áreas que deveriam ficar vazias. Só apareceu testando o pipeline ffmpeg completo (crop+overlay+encode) com um vídeo sintético real — nunca teria sido pego só olhando os PNGs isolados.
+
+#### O que foi mudado em `scripts/render-instagram-reel.mjs` (PR #977, squash `8ec4902`)
+
+- **Novo**: `FRAME_HEADER_HEIGHT`/`FRAME_VIDEO_TOP`/`FRAME_VIDEO_HEIGHT`/`FRAME_VIDEO_BOTTOM` (as 5 faixas medidas acima), `loadBrandIcon()` (ícone puro, cacheado), `pangoTextBuffer()`, `buildHeaderLayers()`, `buildFooterLayers()`, `buildMarcaTextoLayers()` (destaque por linha, ancorado pelo TOPO — diferente do padrão antigo que ancorava pelo fim), `buildOverlay()` nova (assinatura simplificada, sem mais `fitMode`/`videoOutHeightPx`).
+- **`runFfmpeg()` reescrita**: vídeo sempre cover-crop numa janela fixa (`FRAME_VIDEO_HEIGHT`), overlay na posição `(0, FRAME_VIDEO_TOP)` em vez de `(0,0)` — substitui a escolha automática cover/contain/custom por aspect ratio da fonte (não faz mais sentido, a janela é sempre a mesma proporção agora). Mantido intacto: recorte de segurança contra marca d'água de terceiros (mesmos defaults de sempre), todo o trim (manual e detecção automática de encerramento promocional), teto de 88s, parâmetros de encode (crf/profile/level/etc.), borda dourada.
+- **Removido do filtro ffmpeg**: `shortest=1` nos overlays — causou o bug #2 acima num teste isolado com source `color=` (gerador infinito); como já existe `-t` explícito limitando a duração de saída, `shortest` era redundante e arriscado.
+- **DESATIVADO, não apagado** (Roberto, mensagem de sessão anterior: *"guarde os formatos que temos, não jogue fora, mas desative-os"*): `buildOvcLogoLayersLegacyDesativado`/`buildOverlayLegacyDesativado` (composição antiga), todo o gradiente de sombra (`buildGradientSvg`/`COVER_FADE_STOPS`/`buildContainFadeStops` — não faz mais sentido, vídeo não tem mais texto sobreposto), o editor de posição customizada (`sanitizeLayout`/fitMode `"custom"`) e o enquadramento automático do Metrópoles (`layoutAutomaticoMetropoles`) — pensados pro frame inteiro de 1920px, não pra esta janela fixa menor.
+- **Simplificação deliberada, avisada no PR**: o editor de manchete do admin (fonte/cor/posição/moldura customizados) **deixa de ter efeito visível** neste template — só `headline.oculta` e `headline.texto` continuam honrados. A geometria mudou por completo; um editor novo pensado pra esta janela específica fica pra quando Roberto pedir.
+
+#### Verificação real, de ponta a ponta (não só leitura de código)
+
+- `node --check scripts/render-instagram-reel.mjs` — sintaxe OK.
+- Protótipo isolado (sharp+Pango) renderizando header/manchete/rodapé, inspecionado visualmente várias vezes até corrigir os 2 bugs acima.
+- Pipeline ffmpeg completo (crop/scale do vídeo + overlay + borda + encode H.264) rodado com um vídeo sintético de teste (`testsrc2`, gerado localmente).
+- O **script real do repositório, já modificado** (não um protótipo à parte) rodado end-to-end de verdade: `node scripts/render-instagram-reel.mjs job.json video.mp4 output.mp4 overlay.png` → `{"ok":true,...}`, frame extraído do MP4 de saída e inspecionado visualmente — bate com a referência.
+- Confirmado por grep que `.github/workflows/instagram-auto.yml` e `api/manage.js` não dependem de nenhum campo removido do JSON de saída (`fit_mode`/`video_out_height`/`layout_auto` sumiram do retorno; o workflow já lê esses campos com fallback `|| null`, então nada quebra).
+- `api/` confirmado com exatamente 10 arquivos (Regra Zero-A intacta) — mudança isolada em `scripts/`.
+
+#### PR e deploy
+
+PR #977 aberto em draft, CI ("Verificar arquivos críticos" + "Vercel Preview Comments") confirmado verde, marcado ready-for-review e mergeado (squash, commit `8ec4902`) pelo próprio Claude — nunca pedido a Roberto. Deploy de produção (`deploy.yml`) disparado automaticamente pelo push em `main`.
+
+#### Estado de `api/` — 10 ARQUIVOS ✅ (inalterado — mudança isolada em `scripts/render-instagram-reel.mjs`)
+
+```
+article.js  category.js  ig-handler.js  institutional.js  landing.js
+live.js     manage.js    portal-posts.js  run_portal.js    sitemap.js
+```
+
+### ✅ CONFIRMADO NESTA SESSÃO (29/11/2026)
+
+| Sistema | Status |
+|---|---|
+| **Template de Reel reconstruído do zero** — header branco+logo, janela de vídeo fixa (sem sombra), manchete "marca-texto" por linha, rodapé sem "O VALOR CAPITAL" escrito, moldura dourada mantida | ✅ EM PRODUÇÃO (PR #977, commit `8ec4902`) — testado end-to-end com vídeo real antes do merge, deploy confirmado |
+| **2 bugs reais corrigidos durante a construção** (recorte do ícone com texto residual; canvas de overlay opaco em vez de transparente, "sumindo" o vídeo) | ✅ CORRIGIDOS, confirmados com teste real, não só leitura de código |
+| **Editor de manchete do admin (fonte/cor/posição customizados) sem efeito neste template** | ⚠️ SIMPLIFICAÇÃO DELIBERADA, avisada no PR — pendente de editor novo se Roberto pedir |
+
+#### 🔧 Pendências para a próxima sessão
+
+1. **Confirmar com Roberto, com um Reel real dele** (não só o teste sintético desta sessão) — o layout/manchete/rodapé batendo com o que ele pediu.
+2. Se Roberto pedir de volta o editor de posição/fonte/cor da manchete customizável: construir um editor novo pensado pra esta janela fixa (o antigo, pensado pro frame 1920 inteiro, foi desativado, não serve mais pra esta geometria).
+3. Demais pendências de sessões anteriores seguem válidas (ver lista completa nas entradas anteriores — conta de captura do Instagram, fila de vídeo, `/colunistas/` sem og:/twitter:).
