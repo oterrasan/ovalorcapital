@@ -731,16 +731,23 @@ async function buildFooterLayers() {
   return layers;
 }
 
-// Manchete "marca-texto": ancorada pelo TOPO (começa logo após o vídeo,
-// cresce pra baixo — diferente do padrão antigo, ancorado pelo fim), SEMPRE
-// alinhada à esquerda, CADA LINHA com sua própria caixa de fundo amarelo
-// (largura = largura real daquela linha + padding, nunca uma caixa única
-// cobrindo todas as linhas). Sem destaque de palavra colorida — na
-// referência o texto é preto uniforme em todas as linhas.
-// job.headline.oculta / job.headline.texto continuam honrados (editor do
-// admin); fonte/cor/posição/moldura customizados do editor antigo NÃO se
-// aplicam aqui (a geometria do template mudou por completo) — se Roberto
-// quiser isso de volta, precisa de um editor novo pensado pra esta janela.
+// Manchete "marca-texto" — DEFAULT do sistema quando o editor do admin
+// nunca foi usado (job.headline === null, ver handleReelsSetLayout em
+// api/manage.js: "Sem 'headline' no pedido = mantém null"). Ancorada pelo
+// TOPO (começa logo após o vídeo, cresce pra baixo — diferente do padrão
+// antigo, ancorado pelo fim), SEMPRE alinhada à esquerda, CADA LINHA com
+// sua própria caixa de fundo amarelo (largura = largura real daquela linha
+// + padding, nunca uma caixa única cobrindo todas as linhas). Sem destaque
+// de palavra colorida — na referência o texto é preto uniforme em todas as
+// linhas.
+// 29/11/2026 — Roberto: "O EDITOR E TODO O EDITOR DEVE PERMANECER ME DANDO
+// AUTONOMIA TOTAL... MAS O DEFAULT DO SISTEMA DEVE VIR COMO TE MANDEI."
+// Ou seja: esta função SÓ é chamada quando não há customização nenhuma —
+// assim que o editor do admin grava algo (job.headline vira um objeto,
+// mesmo que só {oculta:true}), buildOverlay() chama buildHeadlineLayer()
+// (a função completa de sempre: fonte, cor, tamanho, posição x/y, moldura,
+// highlights, *asteriscos*, oculta) em vez desta — ver buildOverlay() logo
+// abaixo. Autonomia total do editor preservada, só o DEFAULT mudou.
 async function buildMarcaTextoLayers(title, headline) {
   if (headline?.oculta === true) return [];
   const texto = cleanText(headline?.texto || title).toUpperCase();
@@ -769,16 +776,29 @@ async function buildMarcaTextoLayers(title, headline) {
   return layers;
 }
 
+// 29/11/2026 — Roberto: "O EDITOR E TODO O EDITOR DEVE PERMANECER ME DANDO
+// AUTONOMIA TOTAL PARA MANIPULAR MANCHETES, TITULOS, FONTES, CORES,
+// MARCACOES, EDICOES, E TUDO OQUE EU QUISER. COMO É ATUALMENTE. MAS O
+// DEFAULT DO SISTEMA DEVE VIR COMO TE MANDEI." Header/footer/borda são
+// sempre os do template novo (fixos, nunca editados pelo editor). A
+// manchete em si tem 2 caminhos: sem customização nenhuma
+// (job.headline === null, "montagem automática de sempre") usa o DEFAULT
+// novo (buildMarcaTextoLayers, marca-texto por linha); assim que o editor
+// grava algo (job.headline vira um objeto — mesmo só {oculta:true}, ver
+// handleReelsSetLayout), volta a usar buildHeadlineLayer() — a função
+// completa de sempre, com toda a autonomia (fonte, cor, tamanho, posição
+// x/y, moldura, highlights, oculta) — exatamente como já funcionava antes
+// do template novo.
 async function buildOverlay(job, outputPath) {
-  const headlineSource = job.headline?.oculta === true ? null : job.headline;
+  const customHeadline = job.headline && typeof job.headline === "object" ? job.headline : null;
   const [headerLayers, footerLayers, headlineLayers] = await Promise.all([
     buildHeaderLayers(),
     buildFooterLayers(),
-    buildMarcaTextoLayers(job.title, headlineSource)
+    customHeadline ? buildHeadlineLayer(job.title, customHeadline) : buildMarcaTextoLayers(job.title, null)
   ]);
 
   await sharp({ create: { width: WIDTH, height: HEIGHT, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } })
-    .composite([...headerLayers, ...headlineLayers, ...footerLayers])
+    .composite([...headerLayers, ...(headlineLayers || []), ...footerLayers])
     .png({ compressionLevel: 9 })
     .toFile(outputPath);
 }
