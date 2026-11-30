@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { tmpdir } from "node:os";
 import sharp from "sharp";
 
 const WIDTH = 1080;
@@ -214,9 +215,39 @@ const HEX_COLOR = /^#[0-9a-f]{6}$/i;
 // nos 4 segmentos da borda, RGB médio 204,173,56) e arredondada pro
 // dourado já usado em outras peças do projeto (selo do banner da ROHE) —
 // mesmo valor, sem inventar um hex novo: #D4AF37.
+//
+// 30/11/2026 — Roberto: "o video nao esta ocupando todo o espaco da
+// moldura, voce nao viu DIREITO! Tem, claramente, um espaco entre os
+// videos para o inicio das molduras." Confirmado remedindo os 2 vídeos
+// reais que ele subiu manual (variância temporal entre frames, não cor —
+// o fundo do próprio vídeo tem tons parecidos com o passe-partout em
+// alguns pontos, então cor sozinha engana): margem/espessura/espaço
+// batem IDÊNTICOS nos dois vídeos e simétricos nos 4 lados — não é
+// acaso, é um template fixo. Valores medidos (de 1080 de largura):
+//   54-56px  fundo (gradiente, ver FRAME_BG_STOPS) antes do traço dourado
+//   18px     o próprio traço dourado
+//   34-35px  fundo de novo (passe-partout), ANTES do vídeo começar
+//   = 108px no total, a mesma distância nos 4 lados (não é % da altura,
+//     é um valor FIXO em px, aplicado igual em x e em y)
 const REEL_BORDA_COR_PADRAO = "#D4AF37";
-const REEL_BORDA_MARGEM = 24; // px de distância das 4 bordas do Reel (1080x1920)
-const REEL_BORDA_ESPESSURA = 8; // px de espessura da linha — fininha, mesma proporção do aviso visual já usado no editor (2px numa prévia em escala 0.25 = 8px no vídeo real)
+const REEL_BORDA_MARGEM = 55; // px de distância das 4 bordas do Reel até o início do traço dourado
+const REEL_BORDA_ESPESSURA = 18; // px de espessura do traço dourado
+// Passe-partout — fundo (mesmo gradiente de FRAME_BG_STOPS) entre o fim
+// do traço dourado e o início real do vídeo/foto.
+const FRAME_INNER_PADDING = 35;
+// Margem total (moldura + passe-partout) até o conteúdo real — aplicada
+// igual nos 4 lados do quadro 1080x1920.
+const FRAME_CONTENT_INSET = REEL_BORDA_MARGEM + REEL_BORDA_ESPESSURA + FRAME_INNER_PADDING; // 108
+// Fundo "moldura de quadro" — gradiente metálico vertical, branco no topo
+// até quase-preto na base, estabilizando ali (nunca preto absoluto,
+// 20,18,19). Stops reais, medidos pixel a pixel na borda externa dos 2
+// vídeos de referência (coluna fora do vídeo, longe de qualquer logo/
+// texto) — não é uma curva matemática chutada, é a curva real.
+const FRAME_BG_STOPS = [
+  [0, "#ffffff"], [12.5, "#f4f4f4"], [25, "#cccccc"], [37.5, "#7b7979"],
+  [46.9, "#433e40"], [56.25, "#272224"], [65.6, "#1d181a"], [75, "#181617"],
+  [81.25, "#141213"], [100, "#141213"]
+];
 function sanitizeBordaCor(raw) {
   return HEX_COLOR.test(String(raw || "")) ? raw : REEL_BORDA_COR_PADRAO;
 }
@@ -625,39 +656,42 @@ async function buildOverlayLegacyDesativado(job, outputPath, fitMode = "cover", 
 }
 
 // ============================================================================
-// TEMPLATE ATUAL (29/11/2026 em diante) — construído do zero, a pedido
-// explícito de Roberto, a partir de 2 capturas de referência que ele
-// mandou. Medido pixel a pixel nas 2 imagens (bateu idêntico nas duas,
-// confirma que é um template fixo, não um recorte casual):
-//   0% – 20,4%  fundo branco sólido, full-width: ícone da marca + "O VALOR
-//               CAPITAL" por extenso, preto, centralizado.
-//   20,4% – 53,1%  janela do vídeo (quase quadrada), full-width — SEM
-//               nenhum texto nem sombra por cima (o vídeo termina exatamente
-//               onde a manchete começa, sem sobreposição).
-//   53,1% – ~61%   manchete: fundo quase-preto, texto preto CAIXA ALTA
-//               negrito, CADA LINHA com seu próprio destaque amarelo
-//               ("marca-texto" — linha curta tem o amarelo mais estreito,
-//               não é uma caixa única cobrindo as 3 linhas).
-//   resto          preto sólido, vazio.
-//   rodapé         ícone da marca (menor) + "Siga @ovalorcapital" +
-//               "Liberdade econômica, família & patrimônio" +
-//               "www.ovalorcapital.com.br" — SEM "O VALOR CAPITAL" escrito
-//               (Roberto removeu esse texto do rodapé nas referências).
-// Mais a moldura dourada (REEL_BORDA_COR_PADRAO/MARGEM/ESPESSURA, acima,
-// já existente desde 17/11/2026 — mantida sem alteração, já bate com a
-// referência).
+// TEMPLATE ATUAL (30/11/2026 em diante) — Roberto rejeitou o template de
+// 29/11 ("faixa branca sólida + janela de vídeo pequena e fixa") e corrigiu
+// com precisão: "o video nao esta ocupando todo o espaco da moldura, voce
+// nao viu DIREITO! Tem, claramente, um espaco entre os videos para o
+// inicio das molduras" + "os logos do OVC maiores que anteriormente" +
+// "isso deve ser aplicado para REELS e FEED". Remedido com variância
+// TEMPORAL entre frames (não cor — o fundo do vídeo tem tons parecidos
+// com o passe-partout em alguns pontos, cor sozinha engana) nos 2 vídeos
+// reais que ele subiu manual — bateu idêntico e simétrico nos 4 lados:
 //
-// O ícone usado é extraído do mesmo asset de sempre (TOP_OVC_ASSET) —
-// "sem reaproveitar nada" se refere à COMPOSIÇÃO/template antigo (recorte
-// fixo + rodapé desatualizado), não ao ícone de marca em si, que seria
-// irresponsável tentar redesenhar peça por peça (gradiente metálico +
-// sombra 3D) via vetor a cada Reel.
-const FRAME_HEADER_HEIGHT = 392; // 20,42% de 1920 — medido
-const FRAME_VIDEO_TOP = FRAME_HEADER_HEIGHT;
-const FRAME_VIDEO_HEIGHT = 628; // termina em 1020 (53,12%) — medido
-const FRAME_VIDEO_BOTTOM = FRAME_VIDEO_TOP + FRAME_VIDEO_HEIGHT;
-const MARCA_TEXTO_COR = "#F7FA14"; // mesmo amarelo "marca-texto" já documentado (sanitizeHeadline, cor_fundo default)
-const MARCA_TEXTO_MARGEM_ESQUERDA = 58;
+//   fundo "moldura de quadro" (FRAME_BG_STOPS) cobre TODA a imagem
+//   moldura dourada em REEL_BORDA_MARGEM, espessura REEL_BORDA_ESPESSURA
+//   passe-partout (mesmo fundo) até FRAME_CONTENT_INSET (108px, 4 lados)
+//   DENTRO desse retângulo reduzido (864x1704): o vídeo real, full — e
+//     SOBRE ele, sem faixa separada:
+//     - header: ícone "VC" + "O VALOR CAPITAL" (branco), colado no topo
+//       do vídeo, bem maior que o template de 29/11 (bloco medido ~14%
+//       da altura do vídeo, era ~10%)
+//     - manchete: caixa de fundo amarelo "marca-texto" (mesmo
+//       sanitizeHeadline/buildHeadlineLayer de sempre, estilo "moldura"
+//       como DEFAULT — não mais "marca-texto por linha" do dia 29/11),
+//       ancorada a ~57,5% da altura do vídeo
+//     - rodapé: igual ao que já existia (SEM "O VALOR CAPITAL" escrito —
+//       isso Roberto não pediu de volta), colado na base do vídeo
+//   sombra leve (reaproveitando COVER_FADE_STOPS/buildContainFadeStops,
+//     que já existiam desativados) atrás do header e do rodapé, só pra
+//     garantir contraste do texto branco sobre vídeo claro — nunca cobre
+//     o vídeo inteiro
+//
+// O ícone usado é extraído do mesmo asset de sempre (TOP_OVC_ASSET).
+const VIDEO_LEFT = FRAME_CONTENT_INSET;
+const VIDEO_TOP = FRAME_CONTENT_INSET;
+const VIDEO_WIDTH = WIDTH - FRAME_CONTENT_INSET * 2; // 864
+const VIDEO_HEIGHT = HEIGHT - FRAME_CONTENT_INSET * 2; // 1704
+const VIDEO_RIGHT = VIDEO_LEFT + VIDEO_WIDTH;
+const VIDEO_BOTTOM = VIDEO_TOP + VIDEO_HEIGHT;
 const MARCA_TEXTO_COR_TEXTO = "#15181c";
 
 const BRAND_ICON_SOURCE = TOP_OVC_ASSET; // mesmo arquivo de sempre, só o recorte muda
@@ -683,28 +717,35 @@ async function pangoTextBuffer(text, fontSizePx, colorHex, weight = 800, align =
   return { buf, width: meta.width || 0, height: meta.height || 0 };
 }
 
+// 30/11/2026 — ícone/texto ~16-20% maiores que o template de 29/11 (era
+// icon=118/fonte=46) — Roberto: "os logos do OVC maiores que anteriormente".
+// Sobreposto DIRETO no vídeo (sem faixa branca atrás), cor branca + leve
+// sombra (text com stroke sutil via 2ª cópia desfocada) pra legibilidade
+// sobre qualquer fundo de vídeo.
 async function buildHeaderLayers() {
   const iconRaw = await loadBrandIcon();
-  const iconResized = await sharp(iconRaw).resize({ height: 118 }).png().toBuffer();
+  const iconResized = await sharp(iconRaw).resize({ height: 145 }).png().toBuffer();
   const iconMeta = await sharp(iconResized).metadata();
-  const wordmark = await pangoTextBuffer("O VALOR CAPITAL", 46, MARCA_TEXTO_COR_TEXTO, 800, "center");
+  const wordmark = await pangoTextBuffer("O VALOR CAPITAL", 56, "#ffffff", 800, "center");
 
-  const bgWhite = await sharp({ create: { width: WIDTH, height: FRAME_HEADER_HEIGHT, channels: 4, background: { r: 255, g: 255, b: 255, alpha: 1 } } }).png().toBuffer();
+  const iconTop = VIDEO_TOP + 26;
+  const iconLeft = Math.round(VIDEO_LEFT + (VIDEO_WIDTH - (iconMeta.width || 0)) / 2);
+  const wordmarkTop = iconTop + (iconMeta.height || 0) + 28;
+  const wordmarkLeft = Math.round(VIDEO_LEFT + (VIDEO_WIDTH - wordmark.width) / 2);
 
-  const iconTop = 56;
-  const iconLeft = Math.round((WIDTH - (iconMeta.width || 0)) / 2);
-  const wordmarkTop = iconTop + (iconMeta.height || 0) + 26;
-  const wordmarkLeft = Math.round((WIDTH - wordmark.width) / 2);
-
-  return [
-    { input: bgWhite, left: 0, top: 0 },
-    { input: iconResized, left: iconLeft, top: iconTop },
-    { input: wordmark.buf, left: wordmarkLeft, top: wordmarkTop }
-  ];
+  return {
+    layers: [
+      { input: iconResized, left: iconLeft, top: iconTop },
+      { input: wordmark.buf, left: wordmarkLeft, top: wordmarkTop }
+    ],
+    // altura real do bloco (ícone+gap+texto), usada pra calibrar a sombra
+    blockBottom: wordmarkTop + wordmark.height
+  };
 }
 
 // SEM "O VALOR CAPITAL" escrito — Roberto removeu esse texto do rodapé nas
-// referências ("EU MUDEI O RODAPÉ! TIREI O NOME").
+// referências ("EU MUDEI O RODAPÉ! TIREI O NOME"). Reposicionado pra dentro
+// do retângulo reduzido do vídeo (antes era relativo à tela 1920 inteira).
 async function buildFooterLayers() {
   const iconRaw = await loadBrandIcon();
   const iconResized = await sharp(iconRaw).resize({ height: 84 }).png().toBuffer();
@@ -714,91 +755,90 @@ async function buildFooterLayers() {
   const l2 = await pangoTextBuffer("Liberdade econômica, família & patrimônio", 26, "#f2f2f2", 500, "center");
   const l3 = await pangoTextBuffer("www.ovalorcapital.com.br", 26, "#f2f2f2", 500, "center");
 
-  const gapIconToText = 26;
+  const gapIconToText = 24;
   const gapLines = 12;
-  const bottomMargin = 78; // distância da última linha até a borda inferior (dentro da moldura dourada)
+  const bottomMargin = 46; // distância da última linha até a base do vídeo real
   const blockHeight = (iconMeta.height || 0) + gapIconToText + l1.height + gapLines + l2.height + gapLines + l3.height;
-  let y = HEIGHT - bottomMargin - blockHeight;
+  let y = VIDEO_BOTTOM - bottomMargin - blockHeight;
 
   const layers = [];
-  layers.push({ input: iconResized, left: Math.round((WIDTH - (iconMeta.width || 0)) / 2), top: y });
+  layers.push({ input: iconResized, left: Math.round(VIDEO_LEFT + (VIDEO_WIDTH - (iconMeta.width || 0)) / 2), top: y });
   y += (iconMeta.height || 0) + gapIconToText;
-  layers.push({ input: l1.buf, left: Math.round((WIDTH - l1.width) / 2), top: y });
+  layers.push({ input: l1.buf, left: Math.round(VIDEO_LEFT + (VIDEO_WIDTH - l1.width) / 2), top: y });
   y += l1.height + gapLines;
-  layers.push({ input: l2.buf, left: Math.round((WIDTH - l2.width) / 2), top: y });
+  layers.push({ input: l2.buf, left: Math.round(VIDEO_LEFT + (VIDEO_WIDTH - l2.width) / 2), top: y });
   y += l2.height + gapLines;
-  layers.push({ input: l3.buf, left: Math.round((WIDTH - l3.width) / 2), top: y });
-  return layers;
+  layers.push({ input: l3.buf, left: Math.round(VIDEO_LEFT + (VIDEO_WIDTH - l3.width) / 2), top: y });
+  return { layers, blockTop: VIDEO_BOTTOM - bottomMargin - blockHeight };
 }
 
-// Manchete "marca-texto" — DEFAULT do sistema quando o editor do admin
-// nunca foi usado (job.headline === null, ver handleReelsSetLayout em
-// api/manage.js: "Sem 'headline' no pedido = mantém null"). Ancorada pelo
-// TOPO (começa logo após o vídeo, cresce pra baixo — diferente do padrão
-// antigo, ancorado pelo fim), SEMPRE alinhada à esquerda, CADA LINHA com
-// sua própria caixa de fundo amarelo (largura = largura real daquela linha
-// + padding, nunca uma caixa única cobrindo todas as linhas). Sem destaque
-// de palavra colorida — na referência o texto é preto uniforme em todas as
-// linhas.
-// 29/11/2026 — Roberto: "O EDITOR E TODO O EDITOR DEVE PERMANECER ME DANDO
-// AUTONOMIA TOTAL... MAS O DEFAULT DO SISTEMA DEVE VIR COMO TE MANDEI."
-// Ou seja: esta função SÓ é chamada quando não há customização nenhuma —
-// assim que o editor do admin grava algo (job.headline vira um objeto,
-// mesmo que só {oculta:true}), buildOverlay() chama buildHeadlineLayer()
-// (a função completa de sempre: fonte, cor, tamanho, posição x/y, moldura,
-// highlights, *asteriscos*, oculta) em vez desta — ver buildOverlay() logo
-// abaixo. Autonomia total do editor preservada, só o DEFAULT mudou.
-async function buildMarcaTextoLayers(title, headline) {
-  if (headline?.oculta === true) return [];
-  const texto = cleanText(headline?.texto || title).toUpperCase();
-  if (!texto) return [];
-
-  const maxTextWidth = WIDTH - MARCA_TEXTO_MARGEM_ESQUERDA * 2;
-  let fontSize = 46, lines = [texto];
-  for (; fontSize >= 30; fontSize -= 2) {
-    const candidate = wrapHeadline(texto, fontSize, maxTextWidth, 4);
-    if (candidate.every(line => estimateTextWidth(line, fontSize) <= maxTextWidth)) { lines = candidate; break; }
-    lines = candidate;
-  }
-
-  const paddingX = 16, paddingY = 8, lineGapPx = 6;
-  const layers = [];
-  let y = FRAME_VIDEO_BOTTOM + 20;
-  for (const line of lines) {
-    const t = await pangoTextBuffer(line, fontSize, MARCA_TEXTO_COR_TEXTO, 800, "left");
-    const boxWidth = t.width + paddingX * 2;
-    const boxHeight = t.height + paddingY * 2;
-    const box = await sharp({ create: { width: boxWidth, height: boxHeight, channels: 4, background: MARCA_TEXTO_COR } }).png().toBuffer();
-    layers.push({ input: box, left: MARCA_TEXTO_MARGEM_ESQUERDA, top: y });
-    layers.push({ input: t.buf, left: MARCA_TEXTO_MARGEM_ESQUERDA + paddingX, top: y + paddingY });
-    y += boxHeight + lineGapPx;
-  }
-  return layers;
+// Sombra leve, só nas faixas do header/rodapé, DENTRO do retângulo do
+// vídeo — garante legibilidade do texto branco mesmo sobre vídeo claro,
+// sem cobrir o vídeo inteiro (a referência não tem sombra visível no
+// miolo, só uma leve profundidade perto do texto).
+async function buildVideoShadowLayers(headerBottom, footerTop) {
+  const topFadeH = Math.max(40, headerBottom - VIDEO_TOP + 36);
+  const bottomFadeH = Math.max(40, VIDEO_BOTTOM - footerTop + 40);
+  const topSvg = Buffer.from(`
+    <svg width="${VIDEO_WIDTH}" height="${topFadeH}" xmlns="http://www.w3.org/2000/svg">
+      <defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#000000" stop-opacity="0.38"/>
+        <stop offset="70%" stop-color="#000000" stop-opacity="0.12"/>
+        <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+      </linearGradient></defs>
+      <rect width="${VIDEO_WIDTH}" height="${topFadeH}" fill="url(#g)"/>
+    </svg>`);
+  const bottomSvg = Buffer.from(`
+    <svg width="${VIDEO_WIDTH}" height="${bottomFadeH}" xmlns="http://www.w3.org/2000/svg">
+      <defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#000000" stop-opacity="0"/>
+        <stop offset="35%" stop-color="#000000" stop-opacity="0.18"/>
+        <stop offset="100%" stop-color="#000000" stop-opacity="0.55"/>
+      </linearGradient></defs>
+      <rect width="${VIDEO_WIDTH}" height="${bottomFadeH}" fill="url(#g)"/>
+    </svg>`);
+  return [
+    { input: topSvg, left: VIDEO_LEFT, top: VIDEO_TOP },
+    { input: bottomSvg, left: VIDEO_LEFT, top: VIDEO_BOTTOM - bottomFadeH }
+  ];
 }
+
+// Posição vertical da manchete DEFAULT (estilo "moldura", mesma função
+// completa buildHeadlineLayer de sempre) — medida real: caixa termina a
+// ~57,5% da altura do vídeo (era um valor absoluto de tela, HEADLINE_BOTTOM_Y
+// = 1300, pensado pro template antigo de 17/11; agora relativo ao retângulo
+// reduzido do vídeo).
+const HEADLINE_MOLDURA_BOTTOM_FRAC = 0.575;
 
 // 29/11/2026 — Roberto: "O EDITOR E TODO O EDITOR DEVE PERMANECER ME DANDO
 // AUTONOMIA TOTAL PARA MANIPULAR MANCHETES, TITULOS, FONTES, CORES,
 // MARCACOES, EDICOES, E TUDO OQUE EU QUISER. COMO É ATUALMENTE. MAS O
-// DEFAULT DO SISTEMA DEVE VIR COMO TE MANDEI." Header/footer/borda são
-// sempre os do template novo (fixos, nunca editados pelo editor). A
-// manchete em si tem 2 caminhos: sem customização nenhuma
-// (job.headline === null, "montagem automática de sempre") usa o DEFAULT
-// novo (buildMarcaTextoLayers, marca-texto por linha); assim que o editor
-// grava algo (job.headline vira um objeto — mesmo só {oculta:true}, ver
-// handleReelsSetLayout), volta a usar buildHeadlineLayer() — a função
-// completa de sempre, com toda a autonomia (fonte, cor, tamanho, posição
-// x/y, moldura, highlights, oculta) — exatamente como já funcionava antes
-// do template novo.
+// DEFAULT DO SISTEMA DEVE VIR COMO TE MANDEI."
+// 30/11/2026 — o DEFAULT voltou a ser o estilo "moldura" de sempre
+// (buildHeadlineLayer com {estilo:"moldura"} — mesmo padrão do template
+// legacy antes de 17/11, só com boxWidth/posição recalibrados pro novo
+// retângulo de vídeo), não mais "marca-texto por linha" (que era exclusivo
+// do template de 29/11, já substituído). Autonomia do editor inalterada:
+// assim que job.headline vira um objeto (mesmo só {oculta:true}), usa
+// exatamente o mesmo objeto, sem diferença de caminho nenhuma — é SEMPRE
+// buildHeadlineLayer(), só muda o headline default passado quando null.
 async function buildOverlay(job, outputPath) {
   const customHeadline = job.headline && typeof job.headline === "object" ? job.headline : null;
-  const [headerLayers, footerLayers, headlineLayers] = await Promise.all([
+  const defaultHeadline = {
+    estilo: "moldura",
+    largura: Math.round(VIDEO_WIDTH * 0.91),
+    x: VIDEO_LEFT + VIDEO_WIDTH / 2,
+    y: VIDEO_TOP + Math.round(VIDEO_HEIGHT * HEADLINE_MOLDURA_BOTTOM_FRAC)
+  };
+  const [header, footer, headlineLayers] = await Promise.all([
     buildHeaderLayers(),
     buildFooterLayers(),
-    customHeadline ? buildHeadlineLayer(job.title, customHeadline) : buildMarcaTextoLayers(job.title, null)
+    buildHeadlineLayer(job.title, customHeadline || defaultHeadline)
   ]);
+  const shadowLayers = await buildVideoShadowLayers(header.blockBottom, footer.blockTop);
 
   await sharp({ create: { width: WIDTH, height: HEIGHT, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } })
-    .composite([...headerLayers, ...(headlineLayers || []), ...footerLayers])
+    .composite([...shadowLayers, ...header.layers, ...(headlineLayers || []), ...footer.layers])
     .png({ compressionLevel: 9 })
     .toFile(outputPath);
 }
@@ -995,20 +1035,47 @@ async function detectEndTrim(job, inputPath) {
 // leve compensam o amolecimento da ampliação padrão (bicúbica).
 const NITIDEZ = "unsharp=5:5:0.55:3:3:0.0";
 
-// 29/11/2026 — vídeo SEMPRE numa janela fixa (FRAME_VIDEO_TOP/HEIGHT,
-// definidas acima junto do template novo): cover-crop central dentro dela,
-// qualquer que seja a proporção da fonte (vertical/horizontal/quadrada) —
-// substitui a escolha automática cover/contain/custom por aspecto. O vídeo
-// termina exatamente onde a manchete começa, sem nenhuma sombra por cima
-// (o template novo não sobrepõe texto no vídeo, então o gradiente de
-// sombra do caminho antigo não faz mais sentido aqui).
+// Fundo "moldura de quadro" (FRAME_BG_STOPS, medido pixel a pixel nos 2
+// vídeos de referência — ver comentário de REEL_BORDA_MARGEM acima).
+// ffmpeg "-loop 1 -i" precisa de um ARQUIVO real no disco (não um buffer),
+// por isso salva num temp ao lado do overlay — gerado 1x, cacheado.
+let _frameBgPngPath = null;
+async function buildFrameBackgroundPng() {
+  if (_frameBgPngPath) return _frameBgPngPath;
+  const stops = FRAME_BG_STOPS
+    .map(([offset, color]) => `<stop offset="${offset}%" stop-color="${color}"/>`)
+    .join("\n          ");
+  const svg = Buffer.from(`
+    <svg width="${WIDTH}" height="${HEIGHT}" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <linearGradient id="frame" x1="0" y1="0" x2="0" y2="1">
+          ${stops}
+        </linearGradient>
+      </defs>
+      <rect width="${WIDTH}" height="${HEIGHT}" fill="url(#frame)"/>
+    </svg>`);
+  const path = resolve(tmpdir(), `ovc-reel-framebg-${process.pid}.png`);
+  await sharp(svg).png().toFile(path);
+  _frameBgPngPath = path;
+  return path;
+}
+
+// 30/11/2026 — Roberto: "o sistema deveria reconhecer quando o video
+// capturado tem formato que fica de pé, ou deitado. isso muda completamente
+// o layout do template". Detecção de orientação RECONECTADA (probeDimensions,
+// já existia, só estava desligada da composição desde 29/11): vídeo
+// vertical/quadrado entra em "cover" (recorte central, preenche o
+// retângulo 864x1704 por completo — igual aos 2 exemplos reais que ele
+// mandou, ambos verticais); vídeo horizontal entra em "contain" (sem
+// cortar NADA, encaixado centralizado no topo do retângulo do vídeo —
+// nunca testado com exemplo real dele; se não bater com o que ele espera
+// pro caso deitado, ajustar quando ele mandar um exemplo).
 // fitMode "custom" (editor de arrastar), containCropRatios/sanitizeLayout
-// e o enquadramento automático do Metrópoles ficam DESATIVADOS por ora —
-// foram pensados pro frame INTEIRO 1920 de altura, não pra esta janela
-// menor. Nada foi apagado (sanitizeLayout/containCropRatios/
-// layoutAutomaticoMetropoles continuam no arquivo), só não são mais
-// chamados daqui.
-async function runFfmpeg(job, inputPath, overlayPath, outputPath) {
+// e o enquadramento automático do Metrópoles continuam DESATIVADOS por
+// ora — eram pensados pro frame INTEIRO 1920 de altura e pro fundo preto
+// sólido de antes de 17/11/2026, não pra este retângulo reduzido com
+// passe-partout. Nada foi apagado, só não são chamados daqui ainda.
+async function runFfmpeg(job, inputPath, overlayPath, outputPath, sourceDims) {
   const manualTrim = sanitizeTrim(job.layout?.trim);
   // Com fim escolhido no editor, a detecção automática de encerramento
   // promocional não roda — vale exatamente o trecho que Roberto marcou.
@@ -1033,14 +1100,25 @@ async function runFfmpeg(job, inputPath, overlayPath, outputPath) {
 
   // Recorte de segurança pra marca d'água/logo de outra emissora — mesmos
   // defaults de sempre (modo vertical original), aplicado ANTES do
-  // cover-crop pra dentro da janela fixa do vídeo.
+  // cover/contain pra dentro do retângulo reduzido do vídeo.
   const cropTop = clampCrop(job.watermark_crop_top, 0.16, 0.25);
   const cropBottom = clampCrop(job.watermark_crop_bottom, 0.02, 0.15);
   const cropSide = clampCrop(job.watermark_crop_side, 0.04, 0.15);
   const cropWidth = 1 - cropSide * 2;
   const cropHeight = 1 - cropTop - cropBottom;
   const cropFilter = `crop=trunc(iw*${cropWidth}/2)*2:trunc(ih*${cropHeight}/2)*2:trunc(iw*${cropSide}/2)*2:trunc(ih*${cropTop}/2)*2`;
-  const videoFilter = `${cropFilter},scale=${WIDTH}:${FRAME_VIDEO_HEIGHT}:force_original_aspect_ratio=increase:flags=lanczos,crop=${WIDTH}:${FRAME_VIDEO_HEIGHT},${NITIDEZ},setsar=1,fps=30`;
+
+  const horizontal = Boolean(sourceDims && sourceDims.width >= sourceDims.height);
+  // "cover": recorte central, preenche VIDEO_WIDTH x VIDEO_HEIGHT por
+  // completo (vertical/quadrado — os 2 exemplos reais de Roberto).
+  // "contain": sem cortar nada, encaixado no topo do retângulo do vídeo,
+  // centralizado horizontalmente (vídeo deitado — sem exemplo real ainda).
+  const videoFilter = horizontal
+    ? `${cropFilter},scale=${VIDEO_WIDTH}:${VIDEO_HEIGHT}:force_original_aspect_ratio=decrease:flags=lanczos,${NITIDEZ},setsar=1,fps=30`
+    : `${cropFilter},scale=${VIDEO_WIDTH}:${VIDEO_HEIGHT}:force_original_aspect_ratio=increase:flags=lanczos,crop=${VIDEO_WIDTH}:${VIDEO_HEIGHT},${NITIDEZ},setsar=1,fps=30`;
+  const videoOverlayXY = horizontal
+    ? `x=${VIDEO_LEFT}+(${VIDEO_WIDTH}-w)/2:y=${VIDEO_TOP}`
+    : `x=${VIDEO_LEFT}:y=${VIDEO_TOP}`;
 
   // 12/11/2026 — borda fininha, parte do layout padrão do OVC (ver
   // REEL_BORDA_COR_PADRAO acima). Sempre a mesma margem/espessura, por
@@ -1048,20 +1126,26 @@ async function runFfmpeg(job, inputPath, overlayPath, outputPath) {
   // composite.
   const bordaCor = sanitizeBordaCor(job.borda_cor);
   const bordaFilter = `drawbox=x=${REEL_BORDA_MARGEM}:y=${REEL_BORDA_MARGEM}:w=${WIDTH - 2 * REEL_BORDA_MARGEM}:h=${HEIGHT - 2 * REEL_BORDA_MARGEM}:color=${bordaCor}:t=${REEL_BORDA_ESPESSURA}:replace=1`;
+  const frameBgPath = await buildFrameBackgroundPng();
   const args = [
     "-hide_banner", "-loglevel", "warning", "-y",
     ...(inicio > 0 ? ["-ss", inicio.toFixed(3)] : []),
     "-i", inputPath,
     "-loop", "1", "-i", overlayPath,
+    "-loop", "1", "-i", frameBgPath,
     "-filter_complex",
-    // Fundo preto 1080x1920 + vídeo cropado/escalado na janela fixa (começa
-    // em FRAME_VIDEO_TOP, nunca em y=0) + template (header/manchete/rodapé,
-    // já transparente fora dessas áreas) por cima. SEM "shortest=1" nos
-    // overlays — já existe "-t" explícito mais abaixo pra truncar a
-    // duração; "shortest" com um source "color=" (gerador infinito) nessa
-    // combinação específica já se mostrou instável em teste isolado antes
-    // desta mudança (vídeo sumindo da composição final sem erro nenhum).
-    `color=c=black:s=${WIDTH}x${HEIGHT}:r=30[bg];[0:v]${videoFilter}[video];[bg][video]overlay=0:${FRAME_VIDEO_TOP}[base];[base][1:v]overlay=0:0:format=auto[comp];[comp]${bordaFilter}[out]`,
+    // Fundo "moldura de quadro" (gradiente metálico, 3º input) + vídeo
+    // cropado/escalado dentro do retângulo reduzido (começa em VIDEO_LEFT/
+    // VIDEO_TOP, nunca em 0,0 — é aí que mora a moldura+passe-partout) +
+    // template (header/manchete/rodapé/sombra, já transparente fora
+    // dessas áreas) por cima + moldura dourada desenhada por último. SEM
+    // "shortest=1" nos overlays — já existe "-t" explícito mais abaixo pra
+    // truncar a duração; "shortest" com um source "color=" (gerador
+    // infinito) nessa combinação específica já se mostrou instável em
+    // teste isolado antes desta mudança (vídeo sumindo da composição final
+    // sem erro nenhum) — mesmo cuidado agora com o 3º input (loop=1,
+    // também infinito).
+    `[2:v]scale=${WIDTH}:${HEIGHT}[bg];[0:v]${videoFilter}[video];[bg][video]overlay=${videoOverlayXY}[base];[base][1:v]overlay=0:0:format=auto[comp];[comp]${bordaFilter}[out]`,
     "-map", "[out]", "-map", "0:a?",
     ...(outputDuration ? ["-t", outputDuration.toFixed(3)] : []),
     "-c:v", "libx264", "-preset", "medium", "-crf", "16",
@@ -1195,16 +1279,14 @@ const job = payload.job || payload;
 if (!job?.title || !job?.source_url) throw new Error("job_invalido");
 const overlayPath = overlayPathArg || `${outputPath}.overlay.png`;
 
-// 29/11/2026 — template novo: vídeo sempre numa janela fixa (ver
-// FRAME_VIDEO_TOP/HEIGHT), cover-crop central, qualquer que seja a
-// proporção da fonte — não precisa mais detectar aspect ratio nem decidir
-// entre cover/contain/custom. sourceDims só é usado pra diagnóstico no
-// JSON de saída (útil pra conferir o que a Meta recebeu de fonte).
+// 30/11/2026 — detecção de orientação RECONECTADA (ver comentário de
+// runFfmpeg acima): sourceDims agora decide fitMode cover/contain, não é
+// mais só diagnóstico.
 const sourceDims = await probeDimensions(inputPath);
 await buildOverlay(job, overlayPath);
 let endTrim = null;
 if (process.env.REEL_OVERLAY_ONLY !== "1") {
-  endTrim = await runFfmpeg(job, inputPath, overlayPath, outputPath);
+  endTrim = await runFfmpeg(job, inputPath, overlayPath, outputPath, sourceDims);
 }
 console.log(JSON.stringify({
   ok: true,
