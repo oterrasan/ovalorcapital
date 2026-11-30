@@ -945,9 +945,22 @@ async function handleLinkManual(req, res, body) {
   // metrics (ver abaixo) e handleApprovePortal (api/manage.js) bloqueia
   // ele de virar matéria publicada pra sempre, mesmo que alguém aprove
   // por engano na fila normal.
+  // 30/11/2026 — distingue submissão manual de Roberto (prioridade real na
+  // montagem do Reel, bypassa a pausa noturna) de descoberta automática dos
+  // robôs (TikTok/Instagram — nunca prioridade, respeita a pausa). SEM
+  // jobKey, esta é sempre uma chamada síncrona e direta do admin (Roberto
+  // usando "Reescrita por Link" agora, com ou sem jobKey nenhum criado antes
+  // — nunca o robô, que sempre passa por um LINK_JOB). COM jobKey, só é
+  // manual se o próprio job foi criado com origem:"manual" (ver
+  // _filaAutomaticaSocial acima — nunca setado pelos robôs em _criarLinkJob).
   let jobVideoOnly = false;
+  let jobOrigemManual = !jobKey;
   if (jobKey) {
-    try { jobVideoOnly = !!(await _lerLinkJob(jobKey))?.video_only; } catch (_) {}
+    try {
+      const jobData = await _lerLinkJob(jobKey);
+      jobVideoOnly = !!jobData?.video_only;
+      jobOrigemManual = jobData?.origem === "manual";
+    } catch (_) {}
   }
   if (jobVideoOnly && !videoHospedado) {
     return res.status(422).json({ ok: false, error: "video_only: nenhum video capturado para esta fonte — nada foi criado no portal." });
@@ -1114,7 +1127,7 @@ async function handleLinkManual(req, res, body) {
       if (!video && ehGlobo(link)) video = await descobrirVideoGlobo(link);
       if (!video) video = await descobrirVideoGenerico(link);
     }
-    const enfileirado = await enfileirarReelSeHouver(data.id, video, "link_manual");
+    const enfileirado = await enfileirarReelSeHouver(data.id, video, "link_manual", { prioridade: jobOrigemManual });
     if (enfileirado) videoDetectado = video.kind;
   } catch (_) {}
 
@@ -1637,12 +1650,16 @@ const REELS_TEMPLATE_VERSION_BRASILON = "ovc-reels-2026-09-v2";
 // ainda cobre). Isso não elimina o tempo real de download+ffmpeg+upload pro
 // Meta (física real, não dá pra ser instantâneo), mas corta fora a espera
 // de até 15min que era pura fila, não processamento.
-async function dispararReelsWorkflowAgora() {
+async function dispararReelsWorkflowAgora(opts) {
   try {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 5000);
+    // 30/11/2026 — opts.prioridade repassado até aqui (ver enfileirarReelSeHouver):
+    // dispara o workflow já no grupo "-prioridade", que bypassa a pausa noturna
+    // 00h-06h BRT pra captura/render genuinamente manual de Roberto.
+    const qs = opts?.prioridade ? "&prioridade=1" : "";
     await fetch(
-      "https://www.ovalorcapital.com.br/api/manage?action=dispatch_reels_workflow&pass=ovc-admin-2026-secreto",
+      `https://www.ovalorcapital.com.br/api/manage?action=dispatch_reels_workflow&pass=ovc-admin-2026-secreto${qs}`,
       { signal: controller.signal }
     );
     clearTimeout(timeoutId);
@@ -1651,7 +1668,7 @@ async function dispararReelsWorkflowAgora() {
   }
 }
 
-async function enfileirarReelSeHouver(postId, video, logLabel) {
+async function enfileirarReelSeHouver(postId, video, logLabel, opts = {}) {
   if (!video) return false;
   try {
     let sourceUrl = null;
@@ -1683,6 +1700,20 @@ async function enfileirarReelSeHouver(postId, video, logLabel) {
     // Roberto abrir o editor e clicar em "Aplicar e remontar". O editor
     // continua 100% funcional pra quem quiser customizar depois
     // (handleReelsSetLayout, chamado por reels_set_layout, inalterado).
+    // 30/11/2026 — 🔴 causa raiz real confirmada com dado de produção: 5 posts
+    // reais (link_manual, origem:"manual" — handleLinkJobsPendentes só deixa
+    // passar job manual durante a pausa, então o fato de terem sido
+    // processados ÀS 01h40-01h55 BRT já confirma que vieram de submissão
+    // direta de Roberto) ficaram status:"pending" sem avançar — porque o
+    // dispatch acima sempre ia em modo "plain", e handleReelsRenderJob só
+    // abre exceção à pausaNoturnaAtiva() quando a requisição chega com
+    // prioridade:true (soPrioridadeGate), nunca checando origem do job.
+    // Roberto, 19/11 e 20/11/2026, duas vezes: "A PAUSA DO SISTEMA NAO DEVE
+    // INTERFERIR ACOES MANUAIS COMO ESTAS". opts.prioridade (setado pelo
+    // caller só quando é genuinamente submissão direta dele, nunca pro robô
+    // de TikTok/Instagram/Bacci) grava priority_at — exigido por
+    // handleReelsRenderJob (`soPrioridade && !(template.priority_at...)`) —
+    // e dispara já em modo prioridade.
     const metrics = {
       ...metricsAtual,
       instagram_reel_template: {
@@ -1692,14 +1723,15 @@ async function enfileirarReelSeHouver(postId, video, logLabel) {
         source_kind: video.kind,
         queued_at: new Date().toISOString(),
         attempts: 0,
-        portal_hidden: true
+        portal_hidden: true,
+        ...(opts.prioridade ? { priority_at: new Date().toISOString() } : {})
       }
     };
     const patch = { metrics, updated_at: new Date().toISOString() };
     if (videoUrlPortal) patch.video_url = videoUrlPortal;
     await supabase.from("posts").update(patch).eq("id", postId);
-    await dispararReelsWorkflowAgora();
-    await log("info", `[${logLabel}] vídeo (${video.kind}) capturado, na fila pra montagem automática — post ${postId}`);
+    await dispararReelsWorkflowAgora(opts.prioridade ? { prioridade: "1" } : undefined);
+    await log("info", `[${logLabel}] vídeo (${video.kind}) capturado, na fila pra montagem automática${opts.prioridade ? " (prioridade)" : ""} — post ${postId}`);
     return true;
   } catch (_) {
     // best-effort — nunca afeta a matéria já publicada
