@@ -492,6 +492,33 @@ async function buildHeadlineLayers(title, { bold = false } = {}) {
   ];
 }
 
+// 01/12/2026 — Roberto: "faço recorte, reseto o original, mudo a legenda,
+// faço o que eu quiser" — editor manual de recorte do Feed, mesmo
+// vocabulário de fração (0 a 0.6 por lado) já usado pelo editor de Reels
+// (reelLayoutAuto/_reelsSanitizarLayout em api/manage.js), aplicado à foto
+// ANTES do cover-resize automático. Sem crop (null/undefined/tudo zero) =
+// comportamento de sempre (cover + attention, escolha automática do
+// melhor enquadramento). Orientação (.rotate()) é resolvida primeiro, pra
+// as frações do crop valerem sobre a imagem já na orientação visual real.
+async function buildCroppedPhoto(source, width, height, crop) {
+  const temCrop = crop && (crop.l || crop.t || crop.r || crop.b);
+  const { data: rotated, info } = await sharp(source).rotate().toBuffer({ resolveWithObject: true });
+  let pipeline = sharp(rotated);
+  if (temCrop) {
+    const w = info.width || 1;
+    const h = info.height || 1;
+    const left = Math.min(w - 1, Math.round(w * (crop.l || 0)));
+    const top = Math.min(h - 1, Math.round(h * (crop.t || 0)));
+    const cw = Math.max(1, w - left - Math.round(w * (crop.r || 0)));
+    const ch = Math.max(1, h - top - Math.round(h * (crop.b || 0)));
+    pipeline = pipeline.extract({ left, top, width: cw, height: ch });
+  }
+  return pipeline
+    .resize(width, height, { fit: "cover", position: temCrop ? "centre" : sharp.strategy.attention })
+    .png()
+    .toBuffer();
+}
+
 async function downloadImage(url) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 12000);
@@ -517,7 +544,7 @@ async function downloadImage(url) {
   }
 }
 
-export async function buildInstagramImageBuffer(sourceUrl, { title, bold, tags } = {}) {
+export async function buildInstagramImageBuffer(sourceUrl, { title, bold, tags, crop } = {}) {
   const source = await downloadImage(sourceUrl);
 
   if (bold) {
@@ -562,11 +589,7 @@ export async function buildInstagramImageBuffer(sourceUrl, { title, bold, tags }
   // ocupa mais o quadro inteiro), header maior sobreposto na foto, sombra
   // leve só atrás do header (a foto não tem rodapé, então não precisa de
   // sombra na base), manchete na mesma posição relativa dos Reels.
-  const photo = await sharp(source)
-    .rotate()
-    .resize(PHOTO_WIDTH, PHOTO_HEIGHT_FRAMED, { fit: "cover", position: sharp.strategy.attention })
-    .png()
-    .toBuffer();
+  const photo = await buildCroppedPhoto(source, PHOTO_WIDTH, PHOTO_HEIGHT_FRAMED, crop);
   // Recorta só o ÍCONE do asset (sem o wordmark gravado nele — ver bug
   // documentado acima) e escala pelo tamanho real do ícone, igual o Reel
   // (ver TOP_BRAND_ICON_TOP/HEIGHT acima).
@@ -636,16 +659,17 @@ export async function buildInstagramImageBuffer(sourceUrl, { title, bold, tags }
     .toBuffer();
 }
 
-export async function prepareInstagramImage({ sourceUrl, postId, supabase, title, bold, tags }) {
+export async function prepareInstagramImage({ sourceUrl, postId, supabase, title, bold, tags, crop }) {
   if (!sourceUrl || !/^https?:\/\//i.test(sourceUrl)) throw new Error("instagram_source_image_invalid");
   if (!postId) throw new Error("instagram_post_id_missing");
 
-  const buffer = await buildInstagramImageBuffer(sourceUrl, { title, bold, tags });
-  // inclui a categoria resolvida da flag no hash — se o post trocar de
-  // categoria depois de já ter gerado uma imagem, o cache não fica preso
-  // na flag antiga.
+  const buffer = await buildInstagramImageBuffer(sourceUrl, { title, bold, tags, crop });
+  // inclui a categoria resolvida da flag e o recorte manual (se houver) no
+  // hash — se o post trocar de categoria, ou Roberto ajustar/resetar o
+  // recorte, depois de já ter gerado uma imagem, o cache não fica preso
+  // na versão antiga.
   const hash = crypto.createHash("sha1")
-    .update([HEADLINE_VERSION, bold ? "bold" : "normal", sourceUrl, title || "", resolveBadgeCategory(tags) || ""].join("\n"))
+    .update([HEADLINE_VERSION, bold ? "bold" : "normal", sourceUrl, title || "", resolveBadgeCategory(tags) || "", JSON.stringify(crop || null)].join("\n"))
     .digest("hex")
     .slice(0, 10);
   const path = `${PREFIX}/${postId}-${hash}.jpg`;
