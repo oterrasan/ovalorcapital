@@ -3707,7 +3707,12 @@ async function _dispatchReelsWorkflowAgora(inputs) {
 
 async function handleDispatchReelsWorkflow(req, res, body) {
   if (!checkAdmin(req, body)) return res.status(401).json({ ok: false, error: "unauthorized" });
-  const result = await _dispatchReelsWorkflowAgora();
+  // 30/11/2026 — bridge também precisa repassar prioridade (ver enfileirarReelSeHouver,
+  // api/run_portal.js): sem isso, um vídeo capturado via submissão manual de Roberto
+  // (origem:"manual") disparava este endpoint mas sempre em modo "plain", batendo na
+  // pausaNoturnaAtiva() de handleReelsRenderJob igual a uma varredura automática.
+  const prioridade = String(body?.prioridade || req.query?.prioridade || "") === "1";
+  const result = await _dispatchReelsWorkflowAgora(prioridade ? { prioridade: "1" } : undefined);
   return res.status(200).json(result);
 }
 
