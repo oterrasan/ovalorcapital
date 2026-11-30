@@ -322,16 +322,30 @@ const TOP_BRAND_PATH = new URL("../public/assets/ig-top-brand-ovc.png", import.m
 // margem em volta de ícone+wordmark), escalado pro tamanho real do ícone.
 //
 // 30/11/2026 — Roberto: "os logos do OVC maiores que anteriormente...
-// isso deve ser aplicado para REELS e FEED". Posição/tamanho agora
-// copiados DIRETO dos valores absolutos do header novo do Reel (ícone
-// colado ~26px abaixo do início do vídeo, altura 145px — ver
-// buildHeaderLayers() em scripts/render-instagram-reel.mjs), escalados
-// por px() (mesma convenção já usada neste arquivo pra todo valor "emprestado"
-// do Reel, independente da proporção W:H ser diferente entre Feed e Reel)
-// e ancorados no retângulo reduzido da foto (PHOTO_TOP), não mais na tela
-// inteira.
-const TOP_BRAND_ICON_TOP = PHOTO_TOP + px(26);
-const TOP_BRAND_ICON_HEIGHT = px(145);
+// isso deve ser aplicado para REELS e FEED". 🔴 BUG REAL confirmado por
+// render de teste de verdade (não só leitura de código — ver
+// render-test.mjs no histórico desta sessão): a 1ª versão deste fix copiou
+// os valores ABSOLUTOS do Reel (26px de gap, 145px de altura, ambos em
+// referência 1080 de largura) e só reescalou por px() (fator de LARGURA,
+// W/1080), ignorando que o retângulo da foto no Feed (864x1134 em
+// referência 1080, proporção 4:5) é proporcionalmente bem mais BAIXO que
+// o do Reel (864x1704, quase 9:16/1:2) pra mesma largura. Resultado: o
+// mesmo ícone de 145px, que ocupa só 8,5% da altura do vídeo no Reel,
+// ocupava 12,8% da altura da foto no Feed — 50% maior proporcionalmente —
+// e, somado à manchete logo abaixo sem nenhuma folga extra, sobrava menos
+// de 1/3 da foto real visível. Reproduzido com photo+título reais: o
+// assunto da foto virou uma tira quase invisível atrás do logo+manchete.
+// Fix real: deriva TOP_BRAND_ICON_HEIGHT/TOP_BRAND_ICON_TOP como FRAÇÃO da
+// altura do retângulo da própria foto (PHOTO_HEIGHT_FRAMED), usando a
+// MESMA fração que o Reel usa sobre VIDEO_HEIGHT (145/1704, 26/1704) — não
+// mais o valor absoluto do Reel width-escalado. Isso é exatamente o
+// princípio que o comentário de 17/11/2026 logo acima já cravava ("deve
+// ser exatamente na mesma proporção... independente da proporção W:H") —
+// a correção de 30/11 tinha violado ele sem querer.
+const REEL_ICON_HEIGHT_FRAC_OF_VIDEO_HEIGHT = 145 / 1704;
+const REEL_ICON_TOP_GAP_FRAC_OF_VIDEO_HEIGHT = 26 / 1704;
+const TOP_BRAND_ICON_TOP = PHOTO_TOP + Math.round(PHOTO_HEIGHT_FRAMED * REEL_ICON_TOP_GAP_FRAC_OF_VIDEO_HEIGHT);
+const TOP_BRAND_ICON_HEIGHT = Math.round(PHOTO_HEIGHT_FRAMED * REEL_ICON_HEIGHT_FRAC_OF_VIDEO_HEIGHT);
 // Posição do ícone DENTRO do asset ig-top-brand-ovc.png (301x140, medido
 // uma vez com PIL — ink começa a 2px de toda borda, ícone só vai até y=79):
 const TOP_BRAND_NATIVE_W = 301;
