@@ -1703,23 +1703,23 @@ function _feedTemplate(metrics) {
   return parseJsonMaybe(metrics, {})?.instagram_feed_template || null;
 }
 
-// Núcleo compartilhado de "reservar (claim atômico) + publicar no feed +
-// comentário fixado + like próprio + gravar o resultado" — usado pelos DOIS
-// caminhos que escolhem o post sozinhos: a descoberta automática
-// (_igAutoProcessAccount) e a fila prioritária manual
-// (handleIgPriorityPublish, 10/09/2026). NUNCA usado por handleIgPublish (o
-// botão manual único, onde Roberto já está olhando e decidindo publicar UM
-// post específico, ali mesmo na tela — continua com sua própria cópia
-// isolada, por design, pra nunca arriscar o caminho já confirmado
-// funcionando em produção, e porque a aprovação abaixo não se aplica a uma
-// ação manual que ele já está tomando deliberadamente).
-//
-// 30/11/2026 — NUNCA mais publica sozinho sem aprovação (ver bloco de
-// comentário acima). Sem instagram_feed_template.aprovado===true, esta
-// função PREPARA (renderiza a imagem real + legenda, deixa pronto pra
-// revisão no admin) em vez de publicar — nunca toca em ig_id/Meta. Isso
-// cobre os DOIS chamadores de uma vez só (um ponto de mudança, não dois).
-async function _publicarPostFeedAutomatico(post, account, opts) {
+// Núcleo real de "reservar (claim atômico) + publicar no feed + comentário
+// fixado + like próprio + gravar o resultado" — SEM nenhuma checagem de
+// aprovação (quem chama já decidiu publicar). Usado por 2 caminhos
+// DIFERENTES: (a) _publicarPostFeedAutomatico, só depois de confirmar
+// aprovado===true; (b) handleIgPriorityPublish (fila prioritária —
+// 01/12/2026, corrigido: selecionar matérias em Postagens e mandar pra
+// fila prioritária JÁ É a aprovação do Roberto pra aquele lote específico
+// — não faz sentido o mesmo item precisar passar de novo pela Fila do
+// Feed genérica). `templateAtual` (se tiver image_url/caption_preview —
+// normalmente só quando o post também passou pela Fila do Feed) é reusado
+// ao pé da letra; sem ele, renderiza na hora com buildInstagramCaption/
+// prepareInstagramImage, igual sempre funcionou pra fila prioritária.
+// NUNCA usado por handleIgPublish (o botão manual único, onde Roberto já
+// está olhando e decidindo publicar UM post específico, ali mesmo na tela
+// — continua com sua própria cópia isolada, por design, pra nunca
+// arriscar o caminho já confirmado funcionando em produção).
+async function _feedPublicarAgora(post, account, opts, templateAtual) {
   const username = String(account.username || "").replace(/^@/, "").toLowerCase();
   const logTag = opts?.logTag || "[ig-auto]";
   const publishedVia = opts?.publishedVia || "ig_auto_publish";
@@ -1733,21 +1733,15 @@ async function _publicarPostFeedAutomatico(post, account, opts) {
     return { ok: false, error: "conta_obrasilon_nao_publica_por_aqui", post_id: post.id, account_id: account.id, username };
   }
 
-  const metricsAtual = parseJsonMaybe(post.metrics, {});
-  const templateAtual = _feedTemplate(metricsAtual);
-  if (!(templateAtual?.aprovado === true)) {
-    return await _prepararFeedParaAprovacao(post, account, metricsAtual, templateAtual, logTag);
-  }
-
   // 01/12/2026 — Roberto: a prévia que ele aprovou tem que ser EXATAMENTE
   // o que vai ao ar, "como se fosse montado". Reusa caption_preview e
   // image_url/image_path já gravados na aprovação (congelados no momento
   // em que ele viu e aprovou) em vez de regenerar — regenerar aqui corria
   // o risco real de sair diferente do que foi aprovado (ex.: a legenda
   // inclui a data de hoje; se publicar num dia depois de aprovar, a data
-  // mudaria sem ele nunca ter visto essa versão). Fallback pro caminho
-  // antigo só no caso defensivo de o template não ter esses campos (não
-  // deveria acontecer — o check de aprovado acima já exige status=ready).
+  // mudaria sem ele nunca ter visto essa versão). Sem template (fila
+  // prioritária de um post que nunca passou pela Fila do Feed), renderiza
+  // na hora, igual sempre funcionou.
   const caption = String(templateAtual?.caption_preview || "").trim() || buildInstagramCaption(post);
   const imagemAprovada = templateAtual?.image_url ? { url: templateAtual.image_url, path: templateAtual.image_path || null } : null;
   const now = new Date().toISOString();
@@ -1852,6 +1846,25 @@ async function _publicarPostFeedAutomatico(post, account, opts) {
     await writeLog("error", `${logTag} @${username} falhou: ${safeError}`);
     return { ok: false, error: safeError, post_id: post.id, account_id: account.id, username };
   }
+}
+
+// Wrapper usado pelos caminhos que escolhem o post SOZINHOS, sem Roberto
+// ter decidido aquele item específico: a descoberta automática
+// (_igAutoProcessAccount) e handleFeedRemontar/handleFeedSetAdjustments
+// indiretamente (via _prepararFeedParaAprovacao). Exige aprovado===true —
+// ver bloco de comentário de 30/11/2026 em FEED_TEMPLATE_VERSION acima —
+// senão só prepara (nunca publica sozinho). A fila prioritária
+// (handleIgPriorityPublish) NÃO usa este wrapper — ela chama
+// _feedPublicarAgora direto, porque selecionar um lote em Postagens já É
+// a aprovação do Roberto pra aqueles itens (ver comentário em
+// _feedPublicarAgora).
+async function _publicarPostFeedAutomatico(post, account, opts) {
+  const metricsAtual = parseJsonMaybe(post.metrics, {});
+  const templateAtual = _feedTemplate(metricsAtual);
+  if (!(templateAtual?.aprovado === true)) {
+    return await _prepararFeedParaAprovacao(post, account, metricsAtual, templateAtual, opts?.logTag || "[ig-auto]");
+  }
+  return await _feedPublicarAgora(post, account, opts, templateAtual);
 }
 
 // 01/12/2026 — Roberto: "faço recorte, reseto o original, mudo a legenda,
@@ -2482,7 +2495,14 @@ async function handleIgPriorityPublish(req, res, body) {
       || accounts.find((a) => String(a.username || "").replace(/^@/, "").toLowerCase() === "ovalorcapital")
       || accounts[0];
 
-    const resultado = await _publicarPostFeedAutomatico(alvo.post, account, { logTag: "[ig-priority]", publishedVia: "ig_priority_publish" });
+    // 01/12/2026 — chama _feedPublicarAgora DIRETO (não o wrapper com
+    // aprovado===true) — selecionar este lote em Postagens já é a decisão
+    // de Roberto pra estes itens específicos, não precisa passar de novo
+    // pela Fila do Feed genérica. Se por acaso o post já tiver um template
+    // aprovado da Fila do Feed, reusa a imagem/legenda exatas de lá; senão
+    // renderiza na hora, igual sempre funcionou.
+    const tplAlvo = alvo.metrics?.instagram_feed_template || null;
+    const resultado = await _feedPublicarAgora(alvo.post, account, { logTag: "[ig-priority]", publishedVia: "ig_priority_publish" }, tplAlvo);
 
     // Desenfileira sempre — sucesso ou falha — nunca deixa 1 item ruim
     // travar o resto da fila indefinidamente.
