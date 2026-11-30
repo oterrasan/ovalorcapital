@@ -178,6 +178,9 @@ export default async function handler(req, res) {
     if (action === "ig_priority_publish") return handleIgPriorityPublish(req, res, body);
     if (action === "reels_publish") return handleReelsPublish(req, res, body);
     if (action === "reels_aprovar") return handleReelsAprovar(req, res, body);
+    if (action === "feed_aprovar") return handleFeedAprovar(req, res, body);
+    if (action === "feed_rejeitar") return handleFeedRejeitar(req, res, body);
+    if (action === "feed_remontar") return handleFeedRemontar(req, res, body);
     if (action === "reels_regenerar_nao_publicados") return handleReelsRegenerarNaoPublicados(req, res, body);
     if (action === "reels_render_capa") return handleReelsRenderCapa(req, res, body);
     if (action === "reels_auto_publish") return handleReelsAutoPublish(req, res, body);
@@ -1679,14 +1682,42 @@ function _jaPublicadoOuReservadoNoInstagram(post, metrics) {
   return false;
 }
 
+// 30/11/2026 — Roberto, após o fix do template visual da manchete: "A
+// partir de agora... não haverá publicação automática no feed do portal O
+// Valor Capital [no Instagram]... Você vai criar um fluxo idêntico ao
+// fluxo de aprovação e edição dos vídeos, dos Reels... para que eu tenha
+// total autonomia de manipular e publicar ou recusar ou revisar as
+// publicações que vão para o Instagram antes delas irem." Escopo
+// confirmado por ele mesmo, explicitamente: só o FEED (imagem) de "O
+// Valor Capital" no Instagram — não o portal na web, não o Brasil On.
+//
+// Mesma arquitetura já provada nos Reels (instagram_reel_template:
+// pending/ready → aprovado por Roberto no admin → só aí publica), mas sem
+// a complexidade de fila assíncrona/ffmpeg/workflow do GitHub Actions que
+// os Reels precisam — a imagem do Feed já renderiza na hora, dentro da
+// própria function (prepareInstagramImage), então "montar" e "publicar"
+// cabem nos dois na mesma chamada, sem precisar de um cron/action novo.
+const FEED_TEMPLATE_VERSION = "ovc-feed-aprovacao-2026-11-v1";
+function _feedTemplate(metrics) {
+  return parseJsonMaybe(metrics, {})?.instagram_feed_template || null;
+}
+
 // Núcleo compartilhado de "reservar (claim atômico) + publicar no feed +
 // comentário fixado + like próprio + gravar o resultado" — usado pelos DOIS
 // caminhos que escolhem o post sozinhos: a descoberta automática
 // (_igAutoProcessAccount) e a fila prioritária manual
 // (handleIgPriorityPublish, 10/09/2026). NUNCA usado por handleIgPublish (o
-// botão manual único) — aquele continua com sua própria cópia isolada, por
-// design (ver comentário histórico logo acima dele), pra nunca arriscar o
-// caminho já confirmado funcionando em produção.
+// botão manual único, onde Roberto já está olhando e decidindo publicar UM
+// post específico, ali mesmo na tela — continua com sua própria cópia
+// isolada, por design, pra nunca arriscar o caminho já confirmado
+// funcionando em produção, e porque a aprovação abaixo não se aplica a uma
+// ação manual que ele já está tomando deliberadamente).
+//
+// 30/11/2026 — NUNCA mais publica sozinho sem aprovação (ver bloco de
+// comentário acima). Sem instagram_feed_template.aprovado===true, esta
+// função PREPARA (renderiza a imagem real + legenda, deixa pronto pra
+// revisão no admin) em vez de publicar — nunca toca em ig_id/Meta. Isso
+// cobre os DOIS chamadores de uma vez só (um ponto de mudança, não dois).
 async function _publicarPostFeedAutomatico(post, account, opts) {
   const username = String(account.username || "").replace(/^@/, "").toLowerCase();
   const logTag = opts?.logTag || "[ig-auto]";
@@ -1699,6 +1730,12 @@ async function _publicarPostFeedAutomatico(post, account, opts) {
   // conta, por nenhum caminho automático.
   if (username === "obrasilon") {
     return { ok: false, error: "conta_obrasilon_nao_publica_por_aqui", post_id: post.id, account_id: account.id, username };
+  }
+
+  const metricsAtual = parseJsonMaybe(post.metrics, {});
+  const templateAtual = _feedTemplate(metricsAtual);
+  if (!(templateAtual?.aprovado === true)) {
+    return await _prepararFeedParaAprovacao(post, account, metricsAtual, templateAtual, logTag);
   }
 
   const caption = buildInstagramCaption(post);
@@ -1806,6 +1843,48 @@ async function _publicarPostFeedAutomatico(post, account, opts) {
   }
 }
 
+// Renderiza a imagem real do Feed (mesma prepareInstagramImage que o
+// publish de verdade usa) + a legenda, e deixa pronto pra Roberto revisar
+// e aprovar no admin — nunca publica. Idempotente: se já está "ready"
+// esperando aprovação, não re-renderiza de novo a cada chamada.
+async function _prepararFeedParaAprovacao(post, account, metricsAtual, templateAtual, logTag) {
+  const username = String(account.username || "").replace(/^@/, "").toLowerCase();
+  if (templateAtual?.status === "ready" && templateAtual?.version === FEED_TEMPLATE_VERSION) {
+    return { ok: true, skipped: true, reason: "aguardando_aprovacao_no_admin", post_id: post.id, titulo: post.titulo };
+  }
+  const now = new Date().toISOString();
+  try {
+    const { prepareInstagramImage } = await _loadInstagramImage();
+    const instagramImage = await prepareInstagramImage({ sourceUrl: post.imagem, postId: post.id, supabase, title: post.titulo, tags: post.user_tags });
+    const caption = buildInstagramCaption(post);
+    const novoTemplate = {
+      version: FEED_TEMPLATE_VERSION,
+      status: "ready",
+      aprovado: false,
+      account_id: account.id,
+      username,
+      image_url: instagramImage.url,
+      image_path: instagramImage.path,
+      caption_preview: caption,
+      prepared_at: now
+    };
+    const { error } = await supabase.from("posts").update({ metrics: { ...metricsAtual, instagram_feed_template: novoTemplate }, updated_at: now }).eq("id", post.id);
+    if (error) throw error;
+    await writeLog("info", `${logTag} @${username} pronto pra aprovação: ${post.titulo}`);
+    return { ok: true, prepared: true, aguardando_aprovacao: true, post_id: post.id, titulo: post.titulo, account_id: account.id, username };
+  } catch (e) {
+    const safeError = redactSecrets(e?.message || String(e));
+    try {
+      await supabase.from("posts").update({
+        metrics: { ...metricsAtual, instagram_feed_template: { version: FEED_TEMPLATE_VERSION, status: "error", aprovado: false, error: safeError, updated_at: now } },
+        updated_at: now
+      }).eq("id", post.id);
+    } catch (_) {}
+    await writeLog("error", `${logTag} @${username} falhou ao montar: ${safeError}`);
+    return { ok: false, error: safeError, post_id: post.id };
+  }
+}
+
 async function _igAutoProcessAccount(account, candidatos, settings, agoraMs) {
   const username = String(account.username || "").replace(/^@/, "").toLowerCase();
   const isDefaultAccount = username === (settings.feedPublisher || "ovalorcapital");
@@ -1825,6 +1904,31 @@ async function _igAutoProcessAccount(account, candidatos, settings, agoraMs) {
     return { ok: true, skipped: true, reason: "limite_diario_da_conta_atingido", account_id: account.id, username, publicados_hoje: publicadosHoje, limite: accountLimit };
   }
 
+  // 30/11/2026 — FASE 1: existe algo que Roberto já APROVOU, pronto pra
+  // publicar nesta conta? Publica esse primeiro, sem checar os filtros de
+  // "candidato novo" abaixo (categoria/idade/etc já foram aplicados quando
+  // esse post foi preparado — o tique dele agora vale mais, mesmo padrão já
+  // usado pelos Reels em _reelsAutoContarHoje/handleReelsAutoPublish).
+  const aprovadosProntos = candidatos
+    .filter((p) => {
+      const assignedAccountId = String(p.ig_account_id || "");
+      const routedToAccount = assignedAccountId ? assignedAccountId === String(account.id) : isDefaultAccount;
+      if (!routedToAccount) return false;
+      const metrics = parseJsonMaybe(p.metrics, {});
+      const tpl = _feedTemplate(metrics);
+      if (!tpl || tpl.status !== "ready" || tpl.version !== FEED_TEMPLATE_VERSION || tpl.aprovado !== true) return false;
+      if (_jaPublicadoOuReservadoNoInstagram(p, metrics)) return false;
+      return true;
+    })
+    .sort((a, b) => (Date.parse(_feedTemplate(parseJsonMaybe(a.metrics, {}))?.aprovado_em || "") || 0) - (Date.parse(_feedTemplate(parseJsonMaybe(b.metrics, {}))?.aprovado_em || "") || 0));
+  if (aprovadosProntos.length) {
+    const resultado = await _publicarPostFeedAutomatico(aprovadosProntos[0], account, { logTag: "[ig-auto]", publishedVia: "ig_auto_publish" });
+    if (resultado.ok && resultado.published) return { ...resultado, publicados_hoje: publicadosHoje + 1 };
+    return resultado;
+  }
+
+  // FASE 2: nenhum aprovado esperando — prepara um candidato novo pra
+  // Roberto revisar (nunca publica sozinho, ver _publicarPostFeedAutomatico).
   const titulosJaPublicados = new Set(
     candidatos
       .filter((p) => String(p.ig_account_id || "") === String(account.id) && _jaPublicadoOuReservadoNoInstagram(p, parseJsonMaybe(p.metrics, {})))
@@ -1874,6 +1978,11 @@ async function _igAutoProcessAccount(account, candidatos, settings, agoraMs) {
     const metrics = parseJsonMaybe(p.metrics, {});
     if (_jaPublicadoOuReservadoNoInstagram(p, metrics)) return false;
     if (titulosJaPublicados.has(_igAutoTitleKey(p.titulo))) return false;
+    // 30/11/2026 — já tem item de aprovação do feed (pronto, aprovado ou com
+    // erro) — nunca escolher de novo como "candidato novo", senão o mesmo
+    // post seria re-renderizado a cada tick enquanto espera revisão, e a
+    // fila de aprovação nunca cresceria além de 1 item.
+    if (_feedTemplate(metrics)) return false;
     return true;
   };
   const categoriaDe = (p) => {
@@ -1928,6 +2037,100 @@ async function _igAutoProcessAccount(account, candidatos, settings, agoraMs) {
     return { ...resultado, publicados_hoje: publicadosHoje + 1 };
   }
   return resultado;
+}
+
+// ══════════════════════════════════════════════════════
+// APROVAÇÃO DO FEED DO OVC — 30/11/2026, a pedido de Roberto (ver comentário
+// completo em _publicarPostFeedAutomatico/FEED_TEMPLATE_VERSION acima): tica
+// "aprovado" no admin e só aí o sistema publica sozinho — mesmo espírito da
+// fila de Reels logo abaixo, sem a complexidade de fila assíncrona (a
+// imagem já vem pronta, renderizada na hora em que entrou na fila).
+// ══════════════════════════════════════════════════════
+async function handleFeedAprovar(req, res, body) {
+  if (!checkAdmin(req, body)) return res.status(401).json({ ok: false, error: "unauthorized" });
+  const postId = String(body?.post_id || "").trim();
+  if (!postId) return res.status(400).json({ ok: false, error: "post_id_obrigatorio" });
+  const aprovar = body?.aprovado !== false;
+
+  const { data: post, error } = await supabase.from("posts").select("id,titulo,metrics,ig_id").eq("id", postId).single();
+  if (error || !post) return res.status(404).json({ ok: false, error: "post_not_found" });
+  const metrics = parseJsonMaybe(post.metrics, {});
+  const tpl = metrics.instagram_feed_template;
+  if (!tpl || tpl.status !== "ready") return res.status(409).json({ ok: false, error: "materia_sem_imagem_pronta_para_aprovar" });
+  if (_jaPublicadoOuReservadoNoInstagram(post, metrics)) {
+    return res.status(409).json({ ok: false, error: "materia_ja_publicada_no_instagram" });
+  }
+
+  const now = new Date().toISOString();
+  metrics.instagram_feed_template = aprovar
+    ? { ...tpl, aprovado: true, aprovado_em: tpl.aprovado === true && tpl.aprovado_em ? tpl.aprovado_em : now }
+    : { ...tpl, aprovado: false, aprovado_em: null, removido_da_fila_em: now };
+  const { error: upErr } = await supabase.from("posts").update({ metrics, updated_at: now }).eq("id", postId);
+  if (upErr) throw upErr;
+  await writeLog("info", `[ig-feed] ${aprovar ? "aprovado pra publicar no feed" : "retirado da fila de aprovação"}: ${post.titulo || postId}`);
+  return res.status(200).json({ ok: true, aprovado: aprovar });
+}
+
+// "Recusar" — Roberto nunca mais vê este post na fila de aprovação do feed
+// (diferente de só desmarcar aprovado, que deixa continuar na fila pronto
+// pra reconsiderar depois). Não apaga a legenda/imagem já renderizadas —
+// só marca como descartado.
+async function handleFeedRejeitar(req, res, body) {
+  if (!checkAdmin(req, body)) return res.status(401).json({ ok: false, error: "unauthorized" });
+  const postId = String(body?.post_id || "").trim();
+  if (!postId) return res.status(400).json({ ok: false, error: "post_id_obrigatorio" });
+
+  const { data: post, error } = await supabase.from("posts").select("id,titulo,metrics").eq("id", postId).single();
+  if (error || !post) return res.status(404).json({ ok: false, error: "post_not_found" });
+  const metrics = parseJsonMaybe(post.metrics, {});
+  const tpl = metrics.instagram_feed_template;
+  if (!tpl) return res.status(409).json({ ok: false, error: "materia_sem_template_de_feed" });
+
+  const now = new Date().toISOString();
+  metrics.instagram_feed_template = { ...tpl, status: "rejeitado", aprovado: false, aprovado_em: null, rejeitado_em: now };
+  const { error: upErr } = await supabase.from("posts").update({ metrics, updated_at: now }).eq("id", postId);
+  if (upErr) throw upErr;
+  await writeLog("info", `[ig-feed] recusado (nunca mais entra na fila): ${post.titulo || postId}`);
+  return res.status(200).json({ ok: true, rejeitado: true });
+}
+
+// "Revisar" — remonta a imagem/legenda do zero agora, na hora (não espera o
+// próximo tick do cron) — útil se Roberto editou a foto/título do post, ou
+// se o render deu erro e ele quer tentar de novo. Reaproveita a mesma
+// _prepararFeedParaAprovacao de sempre, nunca duplica a lógica de render.
+async function handleFeedRemontar(req, res, body) {
+  if (!checkAdmin(req, body)) return res.status(401).json({ ok: false, error: "unauthorized" });
+  const postId = String(body?.post_id || "").trim();
+  if (!postId) return res.status(400).json({ ok: false, error: "post_id_obrigatorio" });
+
+  const { data: post, error } = await supabase.from("posts").select("id,titulo,imagem,user_tags,metrics,ig_id,ig_account_id").eq("id", postId).single();
+  if (error || !post) return res.status(404).json({ ok: false, error: "post_not_found" });
+  const metrics = parseJsonMaybe(post.metrics, {});
+  if (_jaPublicadoOuReservadoNoInstagram(post, metrics)) {
+    return res.status(409).json({ ok: false, error: "materia_ja_publicada_no_instagram" });
+  }
+  const tplAtual = metrics.instagram_feed_template;
+
+  const settings = await _igAutoConfig();
+  let account = null;
+  if (post.ig_account_id) {
+    const { data } = await supabase.from("ig_accounts").select("*").eq("id", post.ig_account_id).limit(1);
+    account = data?.[0] || null;
+  }
+  if (!account) {
+    const { data } = await supabase.from("ig_accounts").select("*").eq("username", settings.feedPublisher).eq("active", true).not("token", "is", null).limit(1);
+    account = data?.[0] || null;
+  }
+  if (!account) {
+    const { data } = await supabase.from("ig_accounts").select("*").eq("active", true).not("token", "is", null).limit(1);
+    account = data?.[0] || null;
+  }
+  if (!account) return res.status(409).json({ ok: false, error: "nenhuma_conta_ativa_disponivel" });
+
+  const resultado = await _prepararFeedParaAprovacao(post, account, metrics, { ...tplAtual, status: "pending" }, "[ig-feed-remontar]");
+  if (!resultado.ok) return res.status(200).json({ ok: false, error: resultado.error || "falha_ao_remontar" });
+  const { data: fresh } = await supabase.from("posts").select("metrics").eq("id", postId).single();
+  return res.status(200).json({ ok: true, metrics: fresh?.metrics || null });
 }
 
 // ══════════════════════════════════════════════════════
