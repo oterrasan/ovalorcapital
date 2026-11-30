@@ -5778,61 +5778,199 @@ function ReelsSituacao() {
 // a imagem do Feed já vem pronta na hora (prepareInstagramImage roda
 // síncrono dentro da própria function, sem fila assíncrona de ffmpeg).
 // 01/12/2026 — Roberto: "faço recorte, reseto o original, mudo a legenda,
-// faço o que eu quiser". key no chamador inclui prepared_at/updated_at —
-// garante que o painel REMONTA (estado local reinicia do zero) sempre que
-// a prévia é remontada, em vez de ficar com texto/sliders velhos depois
-// de salvar.
-function FeedAjustarPainel({ post, onDone }) {
+// faço o que eu quiser" + (depois, revisando o resultado) "EU QUERO
+// IDENTICO AO QUE TENHO DOS REELS!!!". O editor antigo (4 sliders simples
+// + miniatura estática 160x160) nunca chegava perto da sofisticação do
+// ReelEnquadramentoEditor (tela real em escala, arrastar com alças,
+// réguas de precisão, guias visuais reais do template). Reescrito do
+// zero, MESMO vocabulário visual e de interação do editor de Reels —
+// adaptado ao que o backend do Feed de fato suporta: só recorte por
+// fração (crop.l/t/r/b, 0 a 0,6 por lado — mesmo limite real de
+// _feedSanitizarCrop em api/manage.js), nunca "rect" livre de posição/
+// tamanho como no Reel — a janela da foto no template do Feed é sempre
+// fixa (buildCroppedPhoto em core/instagram_image.js sempre cover-resize
+// pro mesmo retângulo). Por isso não existem aqui os presets "Preencher
+// tela"/"Centralizar" do Reel (não fazem sentido sem rect livre) — só
+// "Foto inteira (automático)", equivalente real ao "Tirar recortes"/
+// "Resetar" de lá.
+//
+// Constantes e proporções (FEED_*) copiadas 1:1 das mesmas constantes
+// REAIS de core/instagram_image.js (W=1440,H=1800,SCALE=4/3 — aqui
+// trabalhadas na referência PRÉ-escala 1080x1350, exatamente como o
+// próprio código-fonte já expõe cada valor via px(N) com N = valor de
+// referência) — mesmo padrão de duplicação sem import cruzado já usado
+// no projeto (core/brasilonMirror.js, scripts/render-instagram-reel.mjs).
+// Se os números de lá mudarem, mudar aqui também.
+const FEED_W = 1080, FEED_H = 1350;
+const FEED_FRAME_INSET = 108; // moldura + passe-partout até a foto real
+const FEED_PHOTO = { x: FEED_FRAME_INSET, y: FEED_FRAME_INSET, w: FEED_W - FEED_FRAME_INSET * 2, h: FEED_H - FEED_FRAME_INSET * 2 }; // 864x1134 — SEMPRE fixa, nunca move/redimensiona (sem "rect" livre como no Reel)
+const FEED_BORDA_MARGEM = 55, FEED_BORDA_ESPESSURA = 18;
+const FEED_MOLDURA_WIDTH = Math.round(FEED_PHOTO.w * 0.91);
+const FEED_MOLDURA_BOTTOM_REL = Math.round(FEED_PHOTO.h * 0.575); // relativo ao topo da janela da foto
+const FEED_ICON_TOP_REL = Math.round(FEED_PHOTO.h * 26 / 1704);   // mesma fração do Reel sobre a própria altura
+const FEED_ICON_HEIGHT = Math.round(FEED_PHOTO.h * 145 / 1704);
+const FEED_WORDMARK_GAP = Math.round(FEED_ICON_HEIGHT * 28 / 145);
+const FEED_WORDMARK_SIZE = Math.max(1, Math.round(FEED_ICON_HEIGHT * 22 / 145));
+const FEED_BADGE_TOP_REL = FEED_ICON_TOP_REL + FEED_ICON_HEIGHT + FEED_WORDMARK_GAP + Math.round(FEED_WORDMARK_SIZE * 1.3) + 50;
+const FEED_MAX_FRAC = 0.6; // mesmo teto real do backend (_feedSanitizarCrop)
+// Cores/labels — cópia verbatim de BADGE_LABELS/BADGE_COLORS/BADGE_ALIASES
+// em core/instagram_image.js (que por sua vez copia de CORES_CAT/CATS em
+// public/js/ovc-cards.js — nunca inventadas aqui).
+const FEED_BADGE_LABELS = { 'brasil-on':'Brasil On', politica:'Política', economia:'Economia', financas:'Finanças', negocios:'Negócios', tecnologia:'Tecnologia', internacional:'Internacional', industria:'Indústria', familia:'Família', esportes:'Esportes', colunistas:'Colunistas' };
+const FEED_BADGE_COLORS = { 'brasil-on':'#0f172a', politica:'#dc2626', economia:'#2563eb', financas:'#059669', negocios:'#7c3aed', tecnologia:'#6366f1', internacional:'#dc2626', industria:'#ea580c', familia:'#db2777', esportes:'#16a34a', colunistas:'#b8860b' };
+const FEED_BADGE_ALIASES = { tributos:'economia', tributacao:'economia', regulacao:'economia', investimentos:'financas', seguros:'financas', mercados:'financas', parcerias:'negocios', vc:'colunistas', saude:'brasil-on', carreira:'brasil-on', imoveis:'brasil-on', cultura:'brasil-on', religiao:'brasil-on', educacao:'brasil-on', profissoes:'brasil-on', vagas:'brasil-on', concursos:'brasil-on', investigativo:'brasil-on', seguranca:'brasil-on', variedades:'brasil-on', defesa:'brasil-on', esg:'brasil-on' };
+function feedBadgeCategoria(tags) {
+  let list = []; if (Array.isArray(tags)) list = tags; else { try { list = JSON.parse(tags || '[]'); } catch (_) { list = []; } }
+  list = list.map(t => String(t || '').trim().toLowerCase()).filter(Boolean);
+  if (list.includes('colunistas') || list.includes('vc')) return 'colunistas';
+  const first = list[0] || '';
+  const canon = FEED_BADGE_LABELS[first] ? first : (FEED_BADGE_ALIASES[first] || first);
+  return FEED_BADGE_LABELS[canon] ? canon : null;
+}
+function feedClampCrop(c) {
+  const num = (v) => Math.max(0, Math.min(FEED_MAX_FRAC, Number(v) || 0));
+  const out = { l: num(c.l), t: num(c.t), r: num(c.r), b: num(c.b) };
+  if (out.l + out.r > 0.94) out.r = Math.max(0, 0.94 - out.l);
+  if (out.t + out.b > 0.94) out.b = Math.max(0, 0.94 - out.t);
+  return out;
+}
+function FeedEnquadramentoEditor({ post, onDone }) {
   const t = post.m.instagram_feed_template || {};
-  const [crop, setCrop] = useState({ l: t.crop?.l || 0, t: t.crop?.t || 0, r: t.crop?.r || 0, b: t.crop?.b || 0 });
+  const [crop, setCrop] = useState(feedClampCrop(t.crop || { l: 0, t: 0, r: 0, b: 0 }));
   const [legenda, setLegenda] = useState(t.caption_preview || '');
-  const [salvando, setSalvando] = useState(false);
+  const [imgPronto, setImgPronto] = useState(false);
+  const [salvando, setSalvando] = useState('');
+  const dragRef = useRef(null);
+  const s = REEL_ED_SCALE; // mesma escala de tela do editor de Reels (0.25)
+  const R = FEED_PHOTO;
+
+  const onMove = useCallback((e) => {
+    const d = dragRef.current; if (!d) return;
+    const dx = (e.clientX - d.px) / s, dy = (e.clientY - d.py) / s;
+    const C = d.start, c = { ...C };
+    const mw = R.w / (1 - C.l - C.r), mh = R.h / (1 - C.t - C.b);
+    const h = d.handle;
+    if (h === 'body') {
+      let fx = -dx / mw, fy = -dy / mh;
+      fx = Math.max(-C.l, Math.min(C.r, fx)); fy = Math.max(-C.t, Math.min(C.b, fy));
+      c.l = C.l + fx; c.r = C.r - fx; c.t = C.t + fy; c.b = C.b - fy;
+    } else {
+      if (h.includes('w')) c.l = C.l + dx / mw;
+      if (h.includes('e')) c.r = C.r - dx / mw;
+      if (h.includes('n')) c.t = C.t + dy / mh;
+      if (h.includes('s')) c.b = C.b - dy / mh;
+    }
+    setCrop(feedClampCrop(c));
+  }, [s]);
+  const onUp = useCallback(() => { dragRef.current = null; window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerup', onUp); }, [onMove]);
+  const iniciar = (handle) => (e) => {
+    e.preventDefault(); e.stopPropagation();
+    dragRef.current = { handle, px: e.clientX, py: e.clientY, start: crop };
+    window.addEventListener('pointermove', onMove); window.addEventListener('pointerup', onUp);
+  };
+  useEffect(() => () => { window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerup', onUp); }, [onMove, onUp]);
+
+  const setRecorte = (lado, valor) => setCrop(c => feedClampCrop({ ...c, [lado]: Math.max(0, Math.min(FEED_MAX_FRAC, valor)) }));
+  const temCrop = crop.l || crop.t || crop.r || crop.b;
+  const resetarAutomatico = () => setCrop({ l: 0, t: 0, r: 0, b: 0 });
+
   const chamarAjuste = async (extra) => {
-    setSalvando(true);
+    setSalvando('Montando...');
     try {
-      const r = await fetch('/api/manage', { method:'POST', headers:{'Content-Type':'application/json','x-admin-password':ADMIN_PASS}, body: JSON.stringify({action:'feed_set_adjustments', post_id: post.id, ...extra}) });
+      const r = await fetch('/api/manage', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-admin-password': ADMIN_PASS }, body: JSON.stringify({ action: 'feed_set_adjustments', post_id: post.id, ...extra }) });
       const d = await r.json();
-      if (!d.ok) { alert('❌ ' + (d.error||'falha ao montar')); return; }
+      if (!d.ok) { alert('❌ ' + (d.error || 'falha ao montar')); return; }
       onDone();
-    } catch(e) { alert('❌ Erro de conexão: ' + e.message); }
-    finally { setSalvando(false); }
+    } catch (e) { alert('❌ Erro de conexão: ' + e.message); }
+    finally { setSalvando(''); }
   };
-  const salvarTudo = () => {
-    const temCrop = crop.l || crop.t || crop.r || crop.b;
-    chamarAjuste({ crop: temCrop ? crop : null, caption_override: legenda.trim() || null });
-  };
-  const resetarRecorte = () => { setCrop({l:0,t:0,r:0,b:0}); chamarAjuste({ crop: null }); };
-  const restaurarLegenda = () => chamarAjuste({ caption_override: null });
-  const slider = (rotulo, campo) => (
-    <label style={{display:'grid',gridTemplateColumns:'112px 1fr 44px',gap:6,alignItems:'center',fontSize:11}}>
-      <span>{rotulo}</span>
-      <input type="range" min={0} max={0.6} step={0.01} disabled={salvando} value={crop[campo]} onChange={e=>setCrop({...crop,[campo]:Number(e.target.value)})}/>
-      <span style={{fontFamily:'monospace',textAlign:'right'}}>{Math.round(crop[campo]*100)}%</span>
-    </label>
-  );
+  const salvar = () => chamarAjuste({ crop: temCrop ? crop : null, caption_override: legenda.trim() || null });
+  const restaurarLegenda = () => { setLegenda(''); chamarAjuste({ caption_override: null }); };
+
+  // Manchete (moldura amarela) — reaproveita rhManchetePrevia() (já usada
+  // pro Reel), com os parâmetros REAIS do template do Feed. Só guia visual
+  // — o Feed nunca tem manchete customizável, é sempre o título real.
+  const mancheteFeed = rhManchetePrevia(rhTituloLimpo(post), { oculta: false, texto: '', maiusculas: true, tamanho: null, largura: FEED_MOLDURA_WIDTH, x: null, y: null, cor: '#050505', cor_destaque: '#f28c22', fonte: 'inter', estilo: 'moldura', cor_fundo: '#F7FA14', highlights: null });
+  const molduraLineH = mancheteFeed ? Math.round(mancheteFeed.fontSize * 1.18) : 0;
+  const molduraBoxH = mancheteFeed ? (28 * 2 + molduraLineH * mancheteFeed.linhas.length) : 0;
+  const molduraBoxTop = FEED_MOLDURA_BOTTOM_REL - molduraBoxH;
+
+  const mediaBox = (() => { const mw = R.w / (1 - crop.l - crop.r), mh = R.h / (1 - crop.t - crop.b); return { mw, mh, mx: R.x - crop.l * mw, my: R.y - crop.t * mh }; })();
+  const P = REEL_ED_PAD, FW = FEED_W * s, FH = FEED_H * s;
+  const catBadge = feedBadgeCategoria(post.user_tags);
+  const iconScale = (FEED_ICON_HEIGHT * s) / 82;
+  const handles = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
+  const posHandle = (h) => ({ left: h.includes('w') ? -6 : h.includes('e') ? 'calc(100% - 6px)' : 'calc(50% - 6px)', top: h.includes('n') ? -6 : h.includes('s') ? 'calc(100% - 6px)' : 'calc(50% - 6px)', cursor: (h === 'n' || h === 's') ? 'ns-resize' : (h === 'e' || h === 'w') ? 'ew-resize' : (h === 'nw' || h === 'se') ? 'nwse-resize' : 'nesw-resize' });
+  const pct = (v) => Math.round(v * 100) + '%';
+  const btn = { fontSize: 11 };
+  const midia = () => post.imagem && <img src={post.imagem} onLoad={() => setImgPronto(true)} style={{ width: '100%', height: '100%', objectFit: 'fill', display: 'block', pointerEvents: 'none' }} />;
+
   return (
-    <div style={{border:'1px solid var(--border)',borderRadius:10,padding:12,marginTop:4,marginBottom:10,background:'rgba(255,255,255,0.02)'}}>
-      <div style={{display:'flex',gap:14,flexWrap:'wrap',alignItems:'flex-start'}}>
-        <div style={{position:'relative',width:160,height:160,borderRadius:8,overflow:'hidden',background:'#000',flexShrink:0}}>
-          {post.imagem && <img src={post.imagem} style={{position:'absolute',inset:0,width:'100%',height:'100%',objectFit:'cover'}}/>}
-          <div style={{position:'absolute',left:`${crop.l*100}%`,top:`${crop.t*100}%`,right:`${crop.r*100}%`,bottom:`${crop.b*100}%`,border:'2px dashed #38bdf8',boxSizing:'border-box',pointerEvents:'none'}}/>
+    <div style={{ border: '1px solid var(--border)', borderRadius: 10, padding: 12, marginTop: 10 }}>
+      <style>{"@font-face{font-family:'OVCInter';src:url(/assets/fonts/Inter-Variable.ttf) format('truetype');font-weight:100 900;}"}</style>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, gap: 8, flexWrap: 'wrap' }}>
+        <div style={{ fontSize: 12, fontWeight: 700 }}>✂️ Ajustar foto do Feed</div>
+      </div>
+      <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', alignItems: 'flex-start' }}>
+        <div style={{ position: 'relative', width: FW + 2 * P, height: FH + 2 * P, background: '#1e1e24', borderRadius: 8, overflow: 'hidden', touchAction: 'none', userSelect: 'none', flexShrink: 0 }}>
+          {/* fundo + borda dourada do quadro inteiro (igual ao template real) */}
+          <div style={{ position: 'absolute', left: P, top: P, width: FW, height: FH, background: 'linear-gradient(to bottom,#fff 0%,#f4f4f4 12.5%,#ccc 25%,#7b7979 37.5%,#433e40 46.9%,#272224 56.25%,#1d181a 65.6%,#181617 75%,#141213 81.25%,#141213 100%)' }} />
+          <div style={{ position: 'absolute', left: P + FEED_BORDA_MARGEM * s, top: P + FEED_BORDA_MARGEM * s, width: FW - 2 * FEED_BORDA_MARGEM * s, height: FH - 2 * FEED_BORDA_MARGEM * s, border: `${FEED_BORDA_ESPESSURA * s}px solid #d4af37`, boxSizing: 'border-box' }} />
+          {/* foto inteira, apagada — o que ficar fora da janela é cortado */}
+          <div style={{ position: 'absolute', left: P + mediaBox.mx * s, top: P + mediaBox.my * s, width: mediaBox.mw * s, height: mediaBox.mh * s, opacity: 0.3 }}>{midia()}</div>
+          {/* janela real da foto — tamanho/posição SEMPRE fixos */}
+          <div style={{ position: 'absolute', left: P + R.x * s, top: P + R.y * s, width: R.w * s, height: R.h * s, overflow: 'hidden', background: '#000' }}>
+            <div style={{ position: 'absolute', left: (mediaBox.mx - R.x) * s, top: (mediaBox.my - R.y) * s, width: mediaBox.mw * s, height: mediaBox.mh * s }}>{midia()}</div>
+            {post.imagem && !imgPronto && <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(0,0,0,.55)', color: '#fff', fontSize: 11 }}>⏳ carregando...</div>}
+            {/* sombra leve atrás do header (igual ao template real) */}
+            <div style={{ position: 'absolute', left: 0, top: 0, width: '100%', height: (FEED_ICON_TOP_REL + FEED_ICON_HEIGHT + FEED_WORDMARK_GAP + FEED_WORDMARK_SIZE * 1.3 + 70) * s, background: 'linear-gradient(to bottom, rgba(0,0,0,.36), rgba(0,0,0,.10) 75%, rgba(0,0,0,0))', pointerEvents: 'none' }} />
+            {/* ícone do topo — recorte real do asset (301x82 -> altura real do ícone) */}
+            <div style={{ position: 'absolute', left: R.w * s / 2 - (301 * iconScale) / 2, top: FEED_ICON_TOP_REL * s, width: 301 * iconScale, height: FEED_ICON_HEIGHT * s, backgroundImage: 'url(/assets/ig-top-brand-ovc.png)', backgroundSize: `${301 * iconScale}px ${140 * iconScale}px`, backgroundPosition: '0 0', pointerEvents: 'none' }} />
+            <div style={{ position: 'absolute', left: 0, top: (FEED_ICON_TOP_REL + FEED_ICON_HEIGHT + FEED_WORDMARK_GAP) * s, width: '100%', textAlign: 'center', color: '#fff', fontWeight: 800, fontSize: FEED_WORDMARK_SIZE * s, fontFamily: "'OVCInter',Arial,sans-serif", pointerEvents: 'none' }}>O VALOR CAPITAL</div>
+            {/* flag de categoria */}
+            {catBadge && <div style={{ position: 'absolute', left: 46 * s, top: FEED_BADGE_TOP_REL * s, padding: `${4 * s}px ${10 * s}px`, borderRadius: 999, background: FEED_BADGE_COLORS[catBadge], color: '#fff', fontWeight: 700, fontSize: Math.max(8, 10 * s), textTransform: 'uppercase', pointerEvents: 'none' }}>{FEED_BADGE_LABELS[catBadge]}</div>}
+            {/* manchete (moldura amarela) */}
+            {mancheteFeed && (
+              <div style={{ position: 'absolute', left: '50%', transform: 'translateX(-50%)', top: molduraBoxTop * s, width: FEED_MOLDURA_WIDTH * s, background: '#F7FA14', borderRadius: 20 * s, padding: `${28 * s}px ${36 * s}px`, boxSizing: 'border-box', textAlign: 'center', pointerEvents: 'none' }}>
+                <div style={{ fontFamily: "'OVCInter',Arial,sans-serif", fontWeight: 800, fontSize: mancheteFeed.fontSize * s, lineHeight: 1.18, whiteSpace: 'nowrap' }}>
+                  {mancheteFeed.linhas.map((ln, i) => <div key={i}>{ln.map((w, j) => <React.Fragment key={j}>{j ? ' ' : ''}<span style={{ color: w.cor }}>{w.w}</span></React.Fragment>)}</div>)}
+                </div>
+              </div>
+            )}
+          </div>
+          {/* contorno + alças de recorte — a janela nunca muda de tamanho/posição na tela; só o recorte muda */}
+          <div onPointerDown={iniciar('body')} style={{ position: 'absolute', left: P + R.x * s, top: P + R.y * s, width: R.w * s, height: R.h * s, outline: '2px dashed #38bdf8', cursor: 'grab' }}>
+            {handles.map(h => <div key={h} onPointerDown={iniciar(h)} style={{ position: 'absolute', width: 12, height: 12, background: '#fff', border: '2px solid #38bdf8', borderRadius: 2, ...posHandle(h) }} />)}
+          </div>
         </div>
-        <div style={{flex:'1 1 240px',minWidth:220,display:'flex',flexDirection:'column',gap:6}}>
-          <div style={{fontSize:11,color:'var(--t3)'}}>Foto original — a área dentro do retângulo azul é o que fica na foto final montada. O que ficar fora é cortado.</div>
-          {slider('Cortar esquerda','l')}
-          {slider('Cortar direita','r')}
-          {slider('Cortar em cima','t')}
-          {slider('Cortar embaixo','b')}
-          <button className="btn btn-secondary btn-sm" disabled={salvando} onClick={resetarRecorte} style={{width:'fit-content'}}>↩️ Resetar recorte (automático)</button>
+        <div style={{ flex: '1 1 220px', minWidth: 200, display: 'flex', flexDirection: 'column', gap: 8, fontSize: 12 }}>
+          <div style={{ color: 'var(--t3)', fontSize: 11, lineHeight: 1.45 }}>Arraste o meio da janela pra escolher qual parte da foto aparece nela. Puxe uma alça pra cortar só aquele lado. O que ficar fora da janela dourada é cortado — exatamente como vai sair no Instagram.</div>
+          <button type="button" className="btn btn-secondary btn-sm" style={{ ...btn, width: 'fit-content' }} onClick={resetarAutomatico}>🖼️ Foto inteira (automático)</button>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4, borderTop: '1px solid var(--border)', paddingTop: 8 }}>
+            {(() => {
+              const linha = { display: 'grid', gridTemplateColumns: '92px 1fr 46px', gap: 6, alignItems: 'center', fontSize: 11 };
+              const sl = (rotulo, lado) => (
+                <label style={linha}><span>{rotulo}</span>
+                  <input type="range" min={0} max={FEED_MAX_FRAC} step={0.005} value={crop[lado]} onChange={e => setRecorte(lado, Number(e.target.value))} />
+                  <span style={{ fontFamily: 'monospace', textAlign: 'right' }}>{pct(crop[lado])}</span></label>
+              );
+              return (<>
+                {sl('Cortar esquerda', 'l')}
+                {sl('Cortar direita', 'r')}
+                {sl('Cortar em cima', 't')}
+                {sl('Cortar embaixo', 'b')}
+              </>);
+            })()}
+          </div>
         </div>
       </div>
-      <div style={{marginTop:10}}>
-        <div style={{fontSize:11,fontWeight:700,marginBottom:4}}>Legenda</div>
-        <textarea value={legenda} onChange={e=>setLegenda(e.target.value)} rows={6} className="form-input" style={{width:'100%',fontSize:12,fontFamily:'monospace',resize:'vertical'}}/>
-        <button className="btn btn-secondary btn-sm" disabled={salvando} onClick={restaurarLegenda} style={{marginTop:6}}>📝 Restaurar legenda original</button>
+      <div style={{ marginTop: 10 }}>
+        <div style={{ fontSize: 11, fontWeight: 700, marginBottom: 4 }}>Legenda</div>
+        <textarea value={legenda} onChange={e => setLegenda(e.target.value)} rows={6} className="form-input" style={{ width: '100%', fontSize: 12, fontFamily: 'monospace', resize: 'vertical' }} />
+        <button className="btn btn-secondary btn-sm" disabled={!!salvando} onClick={restaurarLegenda} style={{ marginTop: 6 }}>📝 Restaurar legenda original</button>
       </div>
-      <div style={{marginTop:10}}>
-        <button className="btn btn-primary btn-sm" disabled={salvando} onClick={salvarTudo}>{salvando?'Montando...':'💾 Salvar e remontar'}</button>
+      <div style={{ marginTop: 10 }}>
+        <button className="btn btn-primary btn-sm" disabled={!!salvando} onClick={salvar}>{salvando ? salvando : '💾 Salvar e remontar'}</button>
       </div>
     </div>
   );
@@ -5899,7 +6037,7 @@ function FeedFilaAprovacao() {
                 <button className="btn btn-secondary btn-sm" disabled={busy===p.id} onClick={()=>chamar('feed_remontar', p.id)}>🔄 Remontar</button>
                 <button className="btn btn-secondary btn-sm" style={{color:'var(--red)'}} disabled={busy===p.id} onClick={()=>{ if(confirm('Recusar esta matéria? Ela nunca mais entra na fila de aprovação do feed.')) chamar('feed_rejeitar', p.id); }}>🚫 Recusar</button>
               </div>
-              {ajustandoId===p.id && <FeedAjustarPainel key={p.id+':'+(t.prepared_at||'')} post={p} onDone={carregar}/>}
+              {ajustandoId===p.id && <FeedEnquadramentoEditor key={p.id+':'+(t.prepared_at||'')} post={p} onDone={carregar}/>}
             </div>
           ); })}
         </Secao>
