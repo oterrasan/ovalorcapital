@@ -1671,20 +1671,23 @@ async function enfileirarReelSeHouver(postId, video, logLabel) {
     }
     const { data: postAtual } = await supabase.from("posts").select("metrics").eq("id", postId).maybeSingle();
     const metricsAtual = (postAtual && typeof postAtual.metrics === "object" && postAtual.metrics) || {};
-    // 10/11/2026 — Roberto: "não quero mais nada montado automaticamente...
-    // a captura continua sem parar... mas SEM MONTAGEM AUTOMATICA, TUDO DEVE
-    // IR CRU PARA O SISTEMA". Antes, qualquer vídeo capturado aqui (Bacci
-    // automático ou link manual) entrava direto em status:"pending" e
-    // disparava o workflow de montagem na hora. Agora fica em "captured" —
-    // vídeo cru salvo, visível no admin, nunca escolhido sozinho pelo
-    // seletor de handleReelsRenderJob (api/manage.js). Só vira "pending" de
-    // verdade quando Roberto abre o editor e clica em "Aplicar e remontar"
-    // (handleReelsSetLayout).
+    // 30/11/2026 — Roberto reverteu explicitamente o pedido de 10/11/2026
+    // (ver histórico git — "não quero mais nada montado automaticamente"):
+    // "eu quero que os videos ja venham montados no padrao default que
+    // mandei voce gerar. ele precisa vir aqui ja montado!!!!!!!!!! quando eu
+    // clicar pra editar, abre todo o editor com todas as funcionalidades."
+    // Volta a entrar direto em status:"pending" (escolhido por
+    // handleReelsRenderJob no próximo disparo do workflow, já montado com o
+    // template padrão de verdade — moldura dourada, header maior, manchete
+    // default, rodapé) + dispara o workflow na hora, em vez de esperar
+    // Roberto abrir o editor e clicar em "Aplicar e remontar". O editor
+    // continua 100% funcional pra quem quiser customizar depois
+    // (handleReelsSetLayout, chamado por reels_set_layout, inalterado).
     const metrics = {
       ...metricsAtual,
       instagram_reel_template: {
         version: REELS_TEMPLATE_VERSION_BRASILON,
-        status: "captured",
+        status: "pending",
         source_url: sourceUrl,
         source_kind: video.kind,
         queued_at: new Date().toISOString(),
@@ -1695,7 +1698,8 @@ async function enfileirarReelSeHouver(postId, video, logLabel) {
     const patch = { metrics, updated_at: new Date().toISOString() };
     if (videoUrlPortal) patch.video_url = videoUrlPortal;
     await supabase.from("posts").update(patch).eq("id", postId);
-    await log("info", `[${logLabel}] vídeo (${video.kind}) capturado cru, aguardando montagem manual — post ${postId}`);
+    await dispararReelsWorkflowAgora();
+    await log("info", `[${logLabel}] vídeo (${video.kind}) capturado, na fila pra montagem automática — post ${postId}`);
     return true;
   } catch (_) {
     // best-effort — nunca afeta a matéria já publicada

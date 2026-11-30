@@ -2305,22 +2305,24 @@ async function handleReelsSetSource(req, res, body) {
   }
 
   const sourceChanged = previous.source_url !== sourceUrl || previous.version !== REELS_TEMPLATE_VERSION;
+  // "captured" era um status gravado por esta função (10/11/2026→29/11/2026);
+  // a partir de 30/11/2026 ela nunca mais escreve isso — mas uma linha antiga
+  // do banco ainda pode trazer esse valor, então o early-return continua
+  // reconhecendo os 4 estados "já em andamento" pra não resetar nada à toa.
   if (!sourceChanged && ["captured", "pending", "processing", "ready"].includes(previous.status)) {
-    return res.status(200).json({ ok: true, queued: previous.status === "pending" || previous.status === "processing", unchanged: true, video_url: post.video_url, metrics });
+    return res.status(200).json({ ok: true, queued: previous.status === "pending" || previous.status === "processing" || previous.status === "captured", unchanged: true, video_url: post.video_url, metrics });
   }
-  // 10/11/2026 — Roberto: "não quero mais nada montado automaticamente...
-  // quero que o vídeo venha original 100% sem recortes nem nada, eu faço as
-  // montagens e recortes necessários". Antes, registrar a fonte aqui já
-  // deixava o template em status:"pending" — o próximo tick do render-job
-  // pegava e montava sozinho, sem ninguém ter pedido. Agora fica em
-  // "captured": vídeo cru salvo, visível no admin, mas invisível pro
-  // seletor de handleReelsRenderJob (que só escolhe "pending"/"error"/
-  // "processing" preso) — nunca monta sozinho. A ÚNICA forma de entrar na
-  // fila de montagem passa a ser handleReelsSetLayout, disparado quando
-  // Roberto de fato clica em "Aplicar e remontar" no editor.
+  // 30/11/2026 — Roberto reverteu explicitamente o pedido de 10/11/2026:
+  // "eu quero que os videos ja venham montados no padrao default que mandei
+  // voce gerar. ele precisa vir aqui ja montado!!!!!!!!!! quando eu clicar
+  // pra editar, abre todo o editor com todas as funcionalidades." Volta a
+  // entrar direto em status:"pending" (handleReelsRenderJob pega no próximo
+  // disparo, monta sozinho com o template padrão — moldura dourada, header
+  // maior, manchete default) + dispara o workflow na hora em vez de esperar.
+  // O editor (handleReelsSetLayout) continua 100% funcional pra customizar.
   metrics.instagram_reel_template = {
     version: REELS_TEMPLATE_VERSION,
-    status: "captured",
+    status: "pending",
     source_url: sourceUrl,
     queued_at: new Date().toISOString(),
     attempts: sourceChanged ? 0 : Number(previous.attempts || 0)
@@ -2328,8 +2330,9 @@ async function handleReelsSetSource(req, res, body) {
   if (sourceChanged) delete metrics.instagram_reel;
   const { error } = await supabase.from("posts").update({ video_url: sourceUrl, metrics, updated_at: new Date().toISOString() }).eq("id", postId);
   if (error) throw error;
-  await writeLog("info", `[reels-render] vídeo bruto capturado, aguardando montagem manual: ${post.titulo || postId}`);
-  return res.status(200).json({ ok: true, queued: false, captured: true, video_url: sourceUrl, metrics });
+  await _dispatchReelsWorkflowAgora().catch(() => {});
+  await writeLog("info", `[reels-render] vídeo capturado, na fila pra montagem automática: ${post.titulo || postId}`);
+  return res.status(200).json({ ok: true, queued: true, captured: true, video_url: sourceUrl, metrics });
 }
 
 async function handleReelsRenderJob(req, res, body) {
