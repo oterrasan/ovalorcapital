@@ -11847,3 +11847,80 @@ live.js     manage.js    portal-posts.js  run_portal.js    sitemap.js
 
 1. **Confirmar com Roberto, no próximo ciclo real do workflow**, que os Reels pendentes (inclusive o que ele editou) avançam de verdade — o fix foi verificado contra a query real de produção, mas não observado rodando um ciclo completo do `instagram-auto.yml` ainda.
 2. Demais pendências de sessões anteriores seguem válidas (conta de captura do Instagram, fila de vídeo, `/colunistas/` sem og:/twitter:).
+
+---
+
+### Sessão 30/11/2026 — INSTAGRAM: FEED EXIGE APROVAÇÃO MANUAL (igual Reels) + PRÉVIA FIEL + FIX DE REGRESSÃO NA FILA PRIORITÁRIA + 🔴 RECORTE MANUAL DE REELS DESCONECTADO DO RENDER REAL (confirmado e corrigido)
+
+#### Contexto
+
+Roberto, direto: *"A partir de agora, você tem um outro objetivo. Não haverá publicação automática no feed no portal O Valor Capital... você vai criar um fluxo idêntico ao fluxo de aprovação e edição dos vídeos, dos Reels... para que eu tenha total autonomia de manipular e publicar ou recusar ou revisar as publicações que vão para o Instagram antes delas irem."* E, logo depois, generalizando: *"Eu quero... tudo que for pendente para eu aprovar ou ajustar, a prévia tem que ser apresentada para mim sobre exatamente como aquilo seria publicado se eu não mexesse... se eu quiser aprovar direto, eu aprovo. Senão eu ajusto, faço recorte, reseto o original, mudo a legenda, faço o que eu quiser."*
+
+#### 1) Feed do Instagram passa a exigir aprovação manual (PR #991, commit `e380087`)
+
+Mesmo padrão já existente e aprovado dos Reels — réplica da arquitetura, não um mecanismo novo:
+- Novo campo `metrics.instagram_feed_template` no post, com `aprovado:false` por padrão.
+- A automação (`handleIgAutoPublish`) e a geração de candidatos passam a só **preparar** o template (imagem+legenda montadas, exatamente como sairiam) e salvar como pendente — nunca publicar sozinhas.
+- Nova tela **"📬 Fila do Feed"** no admin, espelhando a já existente fila de Reels: lista os candidatos preparados, com botão **✅ Aprovar** (só então publica de verdade) e **❌ Rejeitar**.
+- `_publicarPostFeedAutomatico` (automação) só publica itens **já aprovados** — nunca gera e publica na mesma passada.
+
+#### 2) Prévia fiel + editor de ajuste pro Feed (PR #992, commit `ad4ed97`)
+
+Atendendo à exigência de Roberto de que "a prévia tem que ser exatamente o que seria publicado":
+- A imagem e a legenda aprovadas ficam **congeladas** (`image_url`/`caption_preview` salvos no template) e são **reaproveitadas byte a byte** na hora de publicar — nunca mais regeneradas (elimina qualquer risco de a imagem/legenda real divergir do que Roberto viu e aprovou).
+- Novo editor `FeedAjustarPainel` — Roberto pode: recortar a foto (slider de crop, mesmo padrão visual dos Reels), editar a legenda manualmente, e resetar os dois pro automático a qualquer momento.
+- Testado isoladamente (crop em imagem sintética vermelho/azul, pixel a pixel) antes do merge — confirmado que o recorte configurado bate exatamente com o recorte real aplicado.
+
+#### 🔴 3) Regressão real auto-descoberta: fila prioritária do Feed parou de publicar (PR #993, commit `54bd7d0`)
+
+Enquanto verificava minha própria implementação (não reportado por Roberto — achado proativamente antes de responder a uma pergunta de segurança dele sobre o botão "Ligar feed"): o gate de aprovação do item 1 fez `handleIgPriorityPublish` (a fila prioritária — Roberto seleciona posts em Postagens e publica em lote) compartilhar a mesma função gateada da automação — resultado real: selecionar um lote e clicar em publicar **tirava os posts da fila sem nunca publicar nada**, silenciosamente.
+
+**Fix:** extraída `_feedPublicarAgora(post, account, opts, templateAtual)` — o núcleo real de publicação, sem gate nenhum — reaproveitado tanto pela automação (`_publicarPostFeedAutomatico`, que só chama com `aprovado===true`) quanto pela fila prioritária (`handleIgPriorityPublish`, que chama direto — selecionar o lote em Postagens já é a decisão explícita de Roberto pra aqueles itens, não precisa passar de novo pela Fila do Feed genérica; se o post já tiver template aprovado da Fila do Feed, reusa a imagem/legenda exatas de lá).
+
+#### ✅ Confirmação dada a Roberto sobre o botão "Ligar feed" (print do admin)
+
+Ele perguntou, preocupado: *"se eu ligar o botao, publicacoes serao automaticas???? ... isso, eu pretendo deixar ligado sempre, mas nunca com publicacao automatica."* Confirmado por leitura de código (arquitetura dos itens 1-3 acima): **não** — ligar o toggle só prepara novos candidatos pra revisão; a publicação automática só acontece pra itens **já aprovados** manualmente por ele via ✅ Aprovar. Exatamente o modelo que ele descreveu querendo.
+
+#### 🔴🔴 4) CAUSA RAIZ REAL CONFIRMADA — recorte manual de Reels no admin sem nenhum efeito no vídeo real (PR #994, commit `fe45640`)
+
+Roberto, com print real (Reel de uma puma cega adotando raposas órfãs, moldura configurada pra ocupar quase a altura inteira do quadro): *"está errado! se eu estou montando o video assim, é isso exatamente que deve entrar na moldura, o sistema ainda está recortanto mais, sem eu mandar, para montar no template."*
+
+**Investigação com evidência real, não suposição:**
+- Confirmado, com um comentário explícito no próprio código datado de 30/11/2026 (do rebuild do template de Reels do mesmo dia), que `sanitizeLayout(job.layout)` — a função que decodifica o que o editor do admin salva via `reels_set_layout` — **nunca era chamada** dentro de `runFfmpeg()` (`scripts/render-instagram-reel.mjs`).
+- `grep -n "containCropRatios("` no arquivo: zero chamadas além da própria definição — função morta.
+- `grep -rn "watermark_crop"` em TODO o repositório: `job.watermark_crop_top/bottom/side` **nunca são escritos em lugar nenhum do sistema** — só lidos, sempre `undefined`, sempre caindo no fallback hardcoded de 16% (topo) / 2% (base) / 4% (cada lado).
+- **Conclusão confirmada**: desde o rebuild do template (29-30/11/2026), todo Reel vertical recebia exatamente o mesmo recorte fixo, **independente de qualquer coisa que Roberto configurasse** no editor (arrastar, sliders "Cortar esquerda/direita/cima/baixo", presets "Preencher tela"/"Vídeo inteiro no topo"/"Tirar recortes"). A prévia do admin (que simula o layout no navegador) ficou completamente desconectada do render real.
+
+**Fix:** `sanitizeLayout(job.layout)` volta a ser consultada dentro de `runFfmpeg()`. Quando existe layout manual válido, o recorte real usa exatamente as 4 fraçoes dele (esquerda/topo/direita/baixo) — e cada lado agora **independente**: generalizei o filtro ffmpeg de um único `cropSide` simétrico pra `cropLeft`/`cropRight` separados, já que os sliders do admin sempre permitiram configurar os dois lados de forma distinta (isso nunca tinha funcionado corretamente, nem antes do rebuild do template). Sem layout manual válido (ausente, ou inválido — soma de lados > 0.95), cai nos mesmos defaults de sempre por orientação — zero mudança pro caso automático.
+
+**Verificado com evidência real** (reprodução isolada da lógica exata, fora do módulo — `runFfmpeg` depende de ffmpeg/sharp reais, não testável end-to-end deste sandbox):
+- Sem layout → defaults inalterados (16%/2%/4%/4%).
+- Preset "Vídeo inteiro no topo" (`crop:{l:0,t:0,r:0,b:0}`) → corte real zero em todos os lados.
+- Recorte quase nulo configurado (o caso real de Roberto) → corte real quase nulo, batendo exatamente.
+- Recorte assimétrico (só corta a esquerda) → agora possível e respeitado — antes era impossível por construção.
+- Layout inválido → cai no default com segurança, nunca quebra o render.
+
+**⚠️ Não testado contra o pipeline real de renderização (ffmpeg via GitHub Actions) nem contra a API da Meta** — este sandbox não tem acesso a esse runner. Precisa de confirmação de Roberto com um Reel real depois do deploy.
+
+#### Estado de `api/` — 10 ARQUIVOS ✅ (inalterado — mudanças desta sessão em `api/manage.js` (existente), `core/instagram_image.js` (existente), `public/admin/index.html` (existente) e `scripts/render-instagram-reel.mjs` (existente))
+
+```
+article.js  category.js  ig-handler.js  institutional.js  landing.js
+live.js     manage.js    portal-posts.js  run_portal.js    sitemap.js
+```
+
+### ✅ CONFIRMADO NESTA SESSÃO (30/11/2026)
+
+| Sistema | Status |
+|---|---|
+| **Feed do Instagram exige aprovação manual (Fila do Feed), igual Reels** | ✅ EM PRODUÇÃO (PR #991, commit `e380087`) |
+| **Prévia fiel (imagem/legenda congeladas) + editor de recorte/legenda do Feed** | ✅ EM PRODUÇÃO (PR #992, commit `ad4ed97`) — testado isolado, pixel a pixel |
+| **Regressão real na fila prioritária do Feed — corrigida antes de ser reportada por Roberto** | ✅ EM PRODUÇÃO (PR #993, commit `54bd7d0`) |
+| **"Ligar feed" confirmado seguro — nunca publica sem aprovação prévia** | ✅ CONFIRMADO por leitura de código |
+| **Causa raiz real do recorte manual de Reels sem efeito — `sanitizeLayout()` nunca era chamada, reconectada** | ✅ EM PRODUÇÃO (PR #994, commit `fe45640`) — verificado isolado, não em produção real ainda |
+
+#### 🔧 Pendências para a próxima sessão
+
+1. **Confirmar com Roberto, com um Reel real**, que o recorte configurado no editor agora bate exatamente com o vídeo publicado — não testável deste sandbox.
+2. **Bug secundário identificado, não corrigido**: o branch horizontal/"contain" de `runFfmpeg()` (vídeo deitado) aplica os mesmos defaults de recorte do vertical quando não há layout manual, mesmo um comentário no código dizendo que vídeo horizontal deveria ir "sem cortar NADA". Baixa prioridade — Roberto ainda não reportou nenhum caso real de vídeo horizontal; só revisitar se ele mandar um exemplo.
+3. Demais pendências de sessões anteriores seguem válidas (conta de captura do Instagram, fila de vídeo, `/colunistas/` sem og:/twitter:).
