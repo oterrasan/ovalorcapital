@@ -181,6 +181,7 @@ export default async function handler(req, res) {
     if (action === "feed_aprovar") return handleFeedAprovar(req, res, body);
     if (action === "feed_rejeitar") return handleFeedRejeitar(req, res, body);
     if (action === "feed_remontar") return handleFeedRemontar(req, res, body);
+    if (action === "feed_set_adjustments") return handleFeedSetAdjustments(req, res, body);
     if (action === "reels_regenerar_nao_publicados") return handleReelsRegenerarNaoPublicados(req, res, body);
     if (action === "reels_render_capa") return handleReelsRenderCapa(req, res, body);
     if (action === "reels_auto_publish") return handleReelsAutoPublish(req, res, body);
@@ -1738,7 +1739,17 @@ async function _publicarPostFeedAutomatico(post, account, opts) {
     return await _prepararFeedParaAprovacao(post, account, metricsAtual, templateAtual, logTag);
   }
 
-  const caption = buildInstagramCaption(post);
+  // 01/12/2026 — Roberto: a prévia que ele aprovou tem que ser EXATAMENTE
+  // o que vai ao ar, "como se fosse montado". Reusa caption_preview e
+  // image_url/image_path já gravados na aprovação (congelados no momento
+  // em que ele viu e aprovou) em vez de regenerar — regenerar aqui corria
+  // o risco real de sair diferente do que foi aprovado (ex.: a legenda
+  // inclui a data de hoje; se publicar num dia depois de aprovar, a data
+  // mudaria sem ele nunca ter visto essa versão). Fallback pro caminho
+  // antigo só no caso defensivo de o template não ter esses campos (não
+  // deveria acontecer — o check de aprovado acima já exige status=ready).
+  const caption = String(templateAtual?.caption_preview || "").trim() || buildInstagramCaption(post);
+  const imagemAprovada = templateAtual?.image_url ? { url: templateAtual.image_url, path: templateAtual.image_path || null } : null;
   const now = new Date().toISOString();
   const claimId = `processing:${Date.now()}:${Math.random().toString(36).slice(2, 10)}`;
 
@@ -1758,7 +1769,7 @@ async function _publicarPostFeedAutomatico(post, account, opts) {
   try {
     const { prepareInstagramImage } = await _loadInstagramImage();
     const { publish, collaboratorForFeedPost, collaboratorForColunista, collaboratorForSubject, getAccount, postComment, likeMedia } = await _loadInstagram();
-    const instagramImage = await prepareInstagramImage({ sourceUrl: post.imagem, postId: post.id, supabase, title: post.titulo, tags: post.user_tags });
+    const instagramImage = imagemAprovada || await prepareInstagramImage({ sourceUrl: post.imagem, postId: post.id, supabase, title: post.titulo, tags: post.user_tags, crop: templateAtual?.crop || null });
     const colunistaHandles = collaboratorForColunista(post);
     const subjectHandle = colunistaHandles.length ? null : collaboratorForSubject(post);
     const ig = await publish(instagramImage.url, caption, account.id, { collaborators: colunistaHandles, collaborator: subjectHandle || collaboratorForFeedPost(post), colunistaCollab: Boolean(colunistaHandles.length), subjectCollab: Boolean(subjectHandle) });
@@ -1843,20 +1854,49 @@ async function _publicarPostFeedAutomatico(post, account, opts) {
   }
 }
 
+// 01/12/2026 — Roberto: "faço recorte, reseto o original, mudo a legenda,
+// faço o que eu quiser" — sanitização do recorte manual, mesmo vocabulário
+// de fração (0 a 0,6 por lado) já usado pelo editor de Reels. undefined =
+// campo não veio no corpo (chamador deve manter o que já tinha); null =
+// reset explícito pro automático; objeto tudo zero também vira "sem
+// recorte" (equivalente a automático, evita gravar {l:0,t:0,r:0,b:0} à
+// toa); objeto inválido/que cortaria a foto inteira = undefined (erro).
+function _feedSanitizarCrop(raw) {
+  if (raw === undefined) return undefined;
+  if (raw === null) return null;
+  if (typeof raw !== "object") return "invalido";
+  const num = (v) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.min(0.6, Math.max(0, n)) : 0;
+  };
+  const crop = { l: num(raw.l), t: num(raw.t), r: num(raw.r), b: num(raw.b) };
+  if (crop.l + crop.r >= 0.95 || crop.t + crop.b >= 0.95) return "invalido";
+  if (!crop.l && !crop.t && !crop.r && !crop.b) return null;
+  return crop;
+}
+
 // Renderiza a imagem real do Feed (mesma prepareInstagramImage que o
 // publish de verdade usa) + a legenda, e deixa pronto pra Roberto revisar
 // e aprovar no admin — nunca publica. Idempotente: se já está "ready"
-// esperando aprovação, não re-renderiza de novo a cada chamada.
+// esperando aprovação, não re-renderiza de novo a cada chamada. crop e
+// caption_override (se presentes em templateAtual) são sempre repassados
+// pro resultado — remontar sem tocar neles preserva o que já estava
+// ajustado; handleFeedAprovar/_publicarPostFeedAutomatico reusam
+// image_url/caption_preview gravados aqui ao pé da letra na hora de
+// publicar, nunca regeneram — garante que o que foi aprovado é
+// exatamente, byte a byte, o que vai ao ar.
 async function _prepararFeedParaAprovacao(post, account, metricsAtual, templateAtual, logTag) {
   const username = String(account.username || "").replace(/^@/, "").toLowerCase();
   if (templateAtual?.status === "ready" && templateAtual?.version === FEED_TEMPLATE_VERSION) {
     return { ok: true, skipped: true, reason: "aguardando_aprovacao_no_admin", post_id: post.id, titulo: post.titulo };
   }
+  const crop = templateAtual?.crop || null;
+  const captionOverride = String(templateAtual?.caption_override || "").trim() || null;
   const now = new Date().toISOString();
   try {
     const { prepareInstagramImage } = await _loadInstagramImage();
-    const instagramImage = await prepareInstagramImage({ sourceUrl: post.imagem, postId: post.id, supabase, title: post.titulo, tags: post.user_tags });
-    const caption = buildInstagramCaption(post);
+    const instagramImage = await prepareInstagramImage({ sourceUrl: post.imagem, postId: post.id, supabase, title: post.titulo, tags: post.user_tags, crop });
+    const caption = captionOverride || buildInstagramCaption(post);
     const novoTemplate = {
       version: FEED_TEMPLATE_VERSION,
       status: "ready",
@@ -1866,6 +1906,8 @@ async function _prepararFeedParaAprovacao(post, account, metricsAtual, templateA
       image_url: instagramImage.url,
       image_path: instagramImage.path,
       caption_preview: caption,
+      crop,
+      caption_override: captionOverride,
       prepared_at: now
     };
     const { error } = await supabase.from("posts").update({ metrics: { ...metricsAtual, instagram_feed_template: novoTemplate }, updated_at: now }).eq("id", post.id);
@@ -1876,7 +1918,7 @@ async function _prepararFeedParaAprovacao(post, account, metricsAtual, templateA
     const safeError = redactSecrets(e?.message || String(e));
     try {
       await supabase.from("posts").update({
-        metrics: { ...metricsAtual, instagram_feed_template: { version: FEED_TEMPLATE_VERSION, status: "error", aprovado: false, error: safeError, updated_at: now } },
+        metrics: { ...metricsAtual, instagram_feed_template: { version: FEED_TEMPLATE_VERSION, status: "error", aprovado: false, error: safeError, crop, caption_override: captionOverride, updated_at: now } },
         updated_at: now
       }).eq("id", post.id);
     } catch (_) {}
@@ -2098,6 +2140,22 @@ async function handleFeedRejeitar(req, res, body) {
 // próximo tick do cron) — útil se Roberto editou a foto/título do post, ou
 // se o render deu erro e ele quer tentar de novo. Reaproveita a mesma
 // _prepararFeedParaAprovacao de sempre, nunca duplica a lógica de render.
+// Mesma cadeia de fallback de conta usada por handleFeedRemontar e
+// handleFeedSetAdjustments: a conta já atribuída ao post, senão a
+// publicadora padrão configurada, senão qualquer conta ativa com token.
+async function _feedResolveAccount(post, settings) {
+  if (post.ig_account_id) {
+    const { data } = await supabase.from("ig_accounts").select("*").eq("id", post.ig_account_id).limit(1);
+    if (data?.[0]) return data[0];
+  }
+  {
+    const { data } = await supabase.from("ig_accounts").select("*").eq("username", settings.feedPublisher).eq("active", true).not("token", "is", null).limit(1);
+    if (data?.[0]) return data[0];
+  }
+  const { data } = await supabase.from("ig_accounts").select("*").eq("active", true).not("token", "is", null).limit(1);
+  return data?.[0] || null;
+}
+
 async function handleFeedRemontar(req, res, body) {
   if (!checkAdmin(req, body)) return res.status(401).json({ ok: false, error: "unauthorized" });
   const postId = String(body?.post_id || "").trim();
@@ -2112,23 +2170,51 @@ async function handleFeedRemontar(req, res, body) {
   const tplAtual = metrics.instagram_feed_template;
 
   const settings = await _igAutoConfig();
-  let account = null;
-  if (post.ig_account_id) {
-    const { data } = await supabase.from("ig_accounts").select("*").eq("id", post.ig_account_id).limit(1);
-    account = data?.[0] || null;
-  }
-  if (!account) {
-    const { data } = await supabase.from("ig_accounts").select("*").eq("username", settings.feedPublisher).eq("active", true).not("token", "is", null).limit(1);
-    account = data?.[0] || null;
-  }
-  if (!account) {
-    const { data } = await supabase.from("ig_accounts").select("*").eq("active", true).not("token", "is", null).limit(1);
-    account = data?.[0] || null;
-  }
+  const account = await _feedResolveAccount(post, settings);
   if (!account) return res.status(409).json({ ok: false, error: "nenhuma_conta_ativa_disponivel" });
 
   const resultado = await _prepararFeedParaAprovacao(post, account, metrics, { ...tplAtual, status: "pending" }, "[ig-feed-remontar]");
   if (!resultado.ok) return res.status(200).json({ ok: false, error: resultado.error || "falha_ao_remontar" });
+  const { data: fresh } = await supabase.from("posts").select("metrics").eq("id", postId).single();
+  return res.status(200).json({ ok: true, metrics: fresh?.metrics || null });
+}
+
+// 01/12/2026 — Roberto: "faço recorte, reseto o original, mudo a legenda,
+// faço o que eu quiser" — editor de ajuste do Feed, mesmo princípio do
+// reels_set_layout: campo ausente no corpo = mantém o que já tinha; null
+// explícito = reseta pro automático. Sempre remonta na hora (síncrono,
+// sem fila) e devolve o metrics fresco pro admin já atualizar a prévia.
+async function handleFeedSetAdjustments(req, res, body) {
+  if (!checkAdmin(req, body)) return res.status(401).json({ ok: false, error: "unauthorized" });
+  const postId = String(body?.post_id || "").trim();
+  if (!postId) return res.status(400).json({ ok: false, error: "post_id_obrigatorio" });
+
+  const { data: post, error } = await supabase.from("posts").select("id,titulo,imagem,user_tags,metrics,ig_id,ig_account_id").eq("id", postId).single();
+  if (error || !post) return res.status(404).json({ ok: false, error: "post_not_found" });
+  const metrics = parseJsonMaybe(post.metrics, {});
+  if (_jaPublicadoOuReservadoNoInstagram(post, metrics)) {
+    return res.status(409).json({ ok: false, error: "materia_ja_publicada_no_instagram" });
+  }
+  const previous = metrics.instagram_feed_template || {};
+
+  let crop = previous.crop || null;
+  if (body?.crop !== undefined) {
+    const sanitized = _feedSanitizarCrop(body.crop);
+    if (sanitized === "invalido") return res.status(400).json({ ok: false, error: "recorte_invalido" });
+    crop = sanitized;
+  }
+  let captionOverride = previous.caption_override || null;
+  if (body?.caption_override !== undefined) {
+    const txt = body.caption_override === null ? "" : String(body.caption_override).trim();
+    captionOverride = txt ? txt.slice(0, 2200) : null;
+  }
+
+  const settings = await _igAutoConfig();
+  const account = await _feedResolveAccount(post, settings);
+  if (!account) return res.status(409).json({ ok: false, error: "nenhuma_conta_ativa_disponivel" });
+
+  const resultado = await _prepararFeedParaAprovacao(post, account, metrics, { ...previous, status: "pending", crop, caption_override: captionOverride }, "[ig-feed-ajustar]");
+  if (!resultado.ok) return res.status(200).json({ ok: false, error: resultado.error || "falha_ao_montar" });
   const { data: fresh } = await supabase.from("posts").select("metrics").eq("id", postId).single();
   return res.status(200).json({ ok: true, metrics: fresh?.metrics || null });
 }

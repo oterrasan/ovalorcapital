@@ -5777,13 +5777,74 @@ function ReelsSituacao() {
 // delas irem." Mesmo molde de ReelsSituacao acima, só que mais simples —
 // a imagem do Feed já vem pronta na hora (prepareInstagramImage roda
 // síncrono dentro da própria function, sem fila assíncrona de ffmpeg).
+// 01/12/2026 — Roberto: "faço recorte, reseto o original, mudo a legenda,
+// faço o que eu quiser". key no chamador inclui prepared_at/updated_at —
+// garante que o painel REMONTA (estado local reinicia do zero) sempre que
+// a prévia é remontada, em vez de ficar com texto/sliders velhos depois
+// de salvar.
+function FeedAjustarPainel({ post, onDone }) {
+  const t = post.m.instagram_feed_template || {};
+  const [crop, setCrop] = useState({ l: t.crop?.l || 0, t: t.crop?.t || 0, r: t.crop?.r || 0, b: t.crop?.b || 0 });
+  const [legenda, setLegenda] = useState(t.caption_preview || '');
+  const [salvando, setSalvando] = useState(false);
+  const chamarAjuste = async (extra) => {
+    setSalvando(true);
+    try {
+      const r = await fetch('/api/manage', { method:'POST', headers:{'Content-Type':'application/json','x-admin-password':ADMIN_PASS}, body: JSON.stringify({action:'feed_set_adjustments', post_id: post.id, ...extra}) });
+      const d = await r.json();
+      if (!d.ok) { alert('❌ ' + (d.error||'falha ao montar')); return; }
+      onDone();
+    } catch(e) { alert('❌ Erro de conexão: ' + e.message); }
+    finally { setSalvando(false); }
+  };
+  const salvarTudo = () => {
+    const temCrop = crop.l || crop.t || crop.r || crop.b;
+    chamarAjuste({ crop: temCrop ? crop : null, caption_override: legenda.trim() || null });
+  };
+  const resetarRecorte = () => { setCrop({l:0,t:0,r:0,b:0}); chamarAjuste({ crop: null }); };
+  const restaurarLegenda = () => chamarAjuste({ caption_override: null });
+  const slider = (rotulo, campo) => (
+    <label style={{display:'grid',gridTemplateColumns:'112px 1fr 44px',gap:6,alignItems:'center',fontSize:11}}>
+      <span>{rotulo}</span>
+      <input type="range" min={0} max={0.6} step={0.01} disabled={salvando} value={crop[campo]} onChange={e=>setCrop({...crop,[campo]:Number(e.target.value)})}/>
+      <span style={{fontFamily:'monospace',textAlign:'right'}}>{Math.round(crop[campo]*100)}%</span>
+    </label>
+  );
+  return (
+    <div style={{border:'1px solid var(--border)',borderRadius:10,padding:12,marginTop:4,marginBottom:10,background:'rgba(255,255,255,0.02)'}}>
+      <div style={{display:'flex',gap:14,flexWrap:'wrap',alignItems:'flex-start'}}>
+        <div style={{position:'relative',width:160,height:160,borderRadius:8,overflow:'hidden',background:'#000',flexShrink:0}}>
+          {post.imagem && <img src={post.imagem} style={{position:'absolute',inset:0,width:'100%',height:'100%',objectFit:'cover'}}/>}
+          <div style={{position:'absolute',left:`${crop.l*100}%`,top:`${crop.t*100}%`,right:`${crop.r*100}%`,bottom:`${crop.b*100}%`,border:'2px dashed #38bdf8',boxSizing:'border-box',pointerEvents:'none'}}/>
+        </div>
+        <div style={{flex:'1 1 240px',minWidth:220,display:'flex',flexDirection:'column',gap:6}}>
+          <div style={{fontSize:11,color:'var(--t3)'}}>Foto original — a área dentro do retângulo azul é o que fica na foto final montada. O que ficar fora é cortado.</div>
+          {slider('Cortar esquerda','l')}
+          {slider('Cortar direita','r')}
+          {slider('Cortar em cima','t')}
+          {slider('Cortar embaixo','b')}
+          <button className="btn btn-secondary btn-sm" disabled={salvando} onClick={resetarRecorte} style={{width:'fit-content'}}>↩️ Resetar recorte (automático)</button>
+        </div>
+      </div>
+      <div style={{marginTop:10}}>
+        <div style={{fontSize:11,fontWeight:700,marginBottom:4}}>Legenda</div>
+        <textarea value={legenda} onChange={e=>setLegenda(e.target.value)} rows={6} className="form-input" style={{width:'100%',fontSize:12,fontFamily:'monospace',resize:'vertical'}}/>
+        <button className="btn btn-secondary btn-sm" disabled={salvando} onClick={restaurarLegenda} style={{marginTop:6}}>📝 Restaurar legenda original</button>
+      </div>
+      <div style={{marginTop:10}}>
+        <button className="btn btn-primary btn-sm" disabled={salvando} onClick={salvarTudo}>{salvando?'Montando...':'💾 Salvar e remontar'}</button>
+      </div>
+    </div>
+  );
+}
 function FeedFilaAprovacao() {
   const [grupos, setGrupos] = useState(null);
   const [erro, setErro] = useState('');
   const [busy, setBusy] = useState(null);
+  const [ajustandoId, setAjustandoId] = useState(null);
   const carregar = async () => {
     try {
-      const sel = 'id,titulo,status,published_at,metrics';
+      const sel = 'id,titulo,imagem,status,published_at,metrics';
       const { data, error } = await sb.from('posts').select(sel).not('metrics->instagram_feed_template','is',null).order('updated_at',{ascending:false}).limit(200);
       if (error) throw error;
       const itens = (data||[]).map(p=>({...p, m: metricsObj(p)}));
@@ -5823,18 +5884,22 @@ function FeedFilaAprovacao() {
       <div className="page-header"><div className="page-title">🖼️ Fila do Feed</div><div className="page-sub">Nada mais publica sozinho no feed do Instagram do OVC. Veja a imagem e a legenda montadas, e aprove, recuse ou peça pra remontar.</div></div>
       <div className="page-body">
         {erro&&<div className="alert-banner yellow"><span>❌</span><span>{erro}</span></div>}
-        <Secao titulo="Prontos para você aprovar" cor="#fbbf24" itens={g.aguardando} sub="Imagem e legenda já montadas — do jeito que vão sair no Instagram.">
+        <Secao titulo="Prontos para você aprovar" cor="#fbbf24" itens={g.aguardando} sub="Imagem e legenda já montadas — do jeito que vão sair no Instagram, com a nossa capa e o template reais. Aprove direto, ou ajuste antes.">
           {(g.aguardando||[]).map(p=>{ const t=p.m.instagram_feed_template||{}; return (
-            <div key={p.id} style={{display:'grid',gridTemplateColumns:'120px minmax(0,1fr) auto auto auto',gap:12,alignItems:'start',padding:'10px 0',borderBottom:'1px solid var(--border)',fontSize:13}}>
-              {t.image_url?<img src={t.image_url} style={{width:120,height:120,objectFit:'cover',borderRadius:6,background:'#000'}}/>:<div style={{width:120,height:120,borderRadius:6,background:'var(--input)',display:'flex',alignItems:'center',justifyContent:'center',fontSize:11,color:'var(--t3)',textAlign:'center'}}>sem prévia</div>}
-              <div>
-                <div style={{fontWeight:700}}>{p.titulo}</div>
-                <div style={{fontSize:11,color:'var(--t3)',marginTop:6,whiteSpace:'pre-wrap',maxHeight:90,overflow:'auto',lineHeight:1.5}}>{t.caption_preview}</div>
-                <div style={{fontSize:11,color:'var(--t3)',marginTop:4}}>@{t.username||'?'}</div>
+            <div key={p.id} style={{padding:'10px 0',borderBottom:'1px solid var(--border)',fontSize:13}}>
+              <div style={{display:'grid',gridTemplateColumns:'120px minmax(0,1fr) auto auto auto auto',gap:12,alignItems:'start'}}>
+                {t.image_url?<img src={t.image_url} style={{width:120,height:120,objectFit:'cover',borderRadius:6,background:'#000'}}/>:<div style={{width:120,height:120,borderRadius:6,background:'var(--input)',display:'flex',alignItems:'center',justifyContent:'center',fontSize:11,color:'var(--t3)',textAlign:'center'}}>sem prévia</div>}
+                <div>
+                  <div style={{fontWeight:700}}>{p.titulo}</div>
+                  <div style={{fontSize:11,color:'var(--t3)',marginTop:6,whiteSpace:'pre-wrap',maxHeight:90,overflow:'auto',lineHeight:1.5}}>{t.caption_preview}</div>
+                  <div style={{fontSize:11,color:'var(--t3)',marginTop:4}}>@{t.username||'?'}{(t.crop||t.caption_override)?' · ajustado manualmente':''}</div>
+                </div>
+                <button className="btn btn-success btn-sm" disabled={busy===p.id} onClick={()=>chamar('feed_aprovar', p.id, {aprovado:true})}>{busy===p.id?'...':'✅ Aprovar'}</button>
+                <button className="btn btn-secondary btn-sm" disabled={busy===p.id} onClick={()=>setAjustandoId(ajustandoId===p.id?null:p.id)}>{ajustandoId===p.id?'✖️ Fechar':'✂️ Ajustar'}</button>
+                <button className="btn btn-secondary btn-sm" disabled={busy===p.id} onClick={()=>chamar('feed_remontar', p.id)}>🔄 Remontar</button>
+                <button className="btn btn-secondary btn-sm" style={{color:'var(--red)'}} disabled={busy===p.id} onClick={()=>{ if(confirm('Recusar esta matéria? Ela nunca mais entra na fila de aprovação do feed.')) chamar('feed_rejeitar', p.id); }}>🚫 Recusar</button>
               </div>
-              <button className="btn btn-success btn-sm" disabled={busy===p.id} onClick={()=>chamar('feed_aprovar', p.id, {aprovado:true})}>{busy===p.id?'...':'✅ Aprovar'}</button>
-              <button className="btn btn-secondary btn-sm" disabled={busy===p.id} onClick={()=>chamar('feed_remontar', p.id)}>🔄 Remontar</button>
-              <button className="btn btn-secondary btn-sm" style={{color:'var(--red)'}} disabled={busy===p.id} onClick={()=>{ if(confirm('Recusar esta matéria? Ela nunca mais entra na fila de aprovação do feed.')) chamar('feed_rejeitar', p.id); }}>🚫 Recusar</button>
+              {ajustandoId===p.id && <FeedAjustarPainel key={p.id+':'+(t.prepared_at||'')} post={p} onDone={carregar}/>}
             </div>
           ); })}
         </Secao>
