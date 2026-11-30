@@ -722,11 +722,20 @@ async function pangoTextBuffer(text, fontSizePx, colorHex, weight = 800, align =
 // Sobreposto DIRETO no vídeo (sem faixa branca atrás), cor branca + leve
 // sombra (text com stroke sutil via 2ª cópia desfocada) pra legibilidade
 // sobre qualquer fundo de vídeo.
+//
+// 30/11/2026 (correção) — wordmark "O VALOR CAPITAL" em 56px era quase o
+// triplo do real: medido com PIL nos 2 vídeos de referência que Roberto
+// mandou (frames reais, ink-height do texto / ink-height do ícone, método
+// de scan de coluna estreita pra evitar contaminação por fundo/confete) —
+// os dois deram ~12% (19/157 e 19/159), não os ~30% que o fontSize=56
+// produzia (43/145). fontSize=22 foi testado de verdade (render real,
+// ink-height medido) e reproduz esse ~12% com precisão.
+const WORDMARK_FONT_SIZE = 22;
 async function buildHeaderLayers() {
   const iconRaw = await loadBrandIcon();
   const iconResized = await sharp(iconRaw).resize({ height: 145 }).png().toBuffer();
   const iconMeta = await sharp(iconResized).metadata();
-  const wordmark = await pangoTextBuffer("O VALOR CAPITAL", 56, "#ffffff", 800, "center");
+  const wordmark = await pangoTextBuffer("O VALOR CAPITAL", WORDMARK_FONT_SIZE, "#ffffff", 800, "center");
 
   const iconTop = VIDEO_TOP + 26;
   const iconLeft = Math.round(VIDEO_LEFT + (VIDEO_WIDTH - (iconMeta.width || 0)) / 2);

@@ -359,9 +359,24 @@ const TOP_BRAND_ICON_HEIGHT = Math.round(PHOTO_HEIGHT_FRAMED * REEL_ICON_HEIGHT_
 // Posição do ícone DENTRO do asset ig-top-brand-ovc.png (301x140, medido
 // uma vez com PIL — ink começa a 2px de toda borda, ícone só vai até y=79):
 const TOP_BRAND_NATIVE_W = 301;
-const TOP_BRAND_NATIVE_H = 140;
 const TOP_BRAND_ICON_TOP_IN_ASSET = 2;
+// Altura usada pra RECORTAR só o ícone do asset (sem o wordmark baked nele
+// — ver bug abaixo), com uma margem pequena acima do fim real da tinta (79).
+const TOP_BRAND_ICON_CROP_HEIGHT_IN_ASSET = 82;
 const TOP_BRAND_ICON_HEIGHT_IN_ASSET = 78;
+// 30/11/2026 (correção) — o wordmark "O VALOR CAPITAL" vinha GRAVADO dentro
+// do mesmo PNG do ícone (ig-top-brand-ovc.png), escalado em bloco junto com
+// ele — por isso o fix de tamanho do ícone acima nunca conseguia corrigir
+// o wordmark: ele é parte da mesma imagem estática, preso na proporção
+// INTERNA do asset (23px de texto pra 78px de ícone = ~30%). Medido nos 2
+// vídeos de referência reais (ink-height do texto / ink-height do ícone,
+// scan de coluna estreita pra não pegar fundo/confete): a proporção real é
+// ~12% (19/157 e 19/159), batendo com o valor já corrigido do Reel
+// (WORDMARK_FONT_SIZE=22 em scripts/render-instagram-reel.mjs, mesmo ink-
+// height/icon-height ratio ~12,4%, testado com render real). Fix: recorta
+// só o ÍCONE do asset (sem o texto gravado) e desenha o wordmark AO VIVO
+// via Pango, igual o Reel já faz — nunca mais preso numa imagem estática.
+const WORDMARK_FONT_SIZE_FRAC_OF_ICON_HEIGHT = 22 / 145;
 
 function renderMolduraLineMarkup(line, highlightWord, state) {
   const parts = String(line || "").split(/(\s+)/);
@@ -552,19 +567,38 @@ export async function buildInstagramImageBuffer(sourceUrl, { title, bold, tags }
     .resize(PHOTO_WIDTH, PHOTO_HEIGHT_FRAMED, { fit: "cover", position: sharp.strategy.attention })
     .png()
     .toBuffer();
-  // Escala o asset pelo tamanho real do ÍCONE (não pela banda inteira) —
-  // garante que o ícone saia com a mesma altura do header novo do Reel
+  // Recorta só o ÍCONE do asset (sem o wordmark gravado nele — ver bug
+  // documentado acima) e escala pelo tamanho real do ícone, igual o Reel
   // (ver TOP_BRAND_ICON_TOP/HEIGHT acima).
-  const topBrandScale = TOP_BRAND_ICON_HEIGHT / TOP_BRAND_ICON_HEIGHT_IN_ASSET;
-  const topBrandW = Math.round(TOP_BRAND_NATIVE_W * topBrandScale);
-  const topBrandH = Math.round(TOP_BRAND_NATIVE_H * topBrandScale);
   const topBrand = await sharp(readFileSync(TOP_BRAND_PATH))
-    .resize(topBrandW, topBrandH, { fit: "fill" })
+    .extract({ left: 0, top: 0, width: TOP_BRAND_NATIVE_W, height: TOP_BRAND_ICON_CROP_HEIGHT_IN_ASSET })
+    .resize({ height: TOP_BRAND_ICON_HEIGHT })
     .png()
     .toBuffer();
+  const topBrandMeta = await sharp(topBrand).metadata();
+  const topBrandW = topBrandMeta.width || 0;
+  const topBrandScale = TOP_BRAND_ICON_HEIGHT / TOP_BRAND_ICON_HEIGHT_IN_ASSET;
   const topBrandLeft = Math.round(PHOTO_LEFT + (PHOTO_WIDTH - topBrandW) / 2);
   const topBrandTop = Math.round(TOP_BRAND_ICON_TOP - TOP_BRAND_ICON_TOP_IN_ASSET * topBrandScale);
-  const badgeTop = topBrandTop + topBrandH + px(50); // folga clara, "distante do logo" (Roberto)
+  // Wordmark "O VALOR CAPITAL" ao vivo (Pango), não mais gravado no asset —
+  // fontSize calibrado como fração do ícone JÁ escalado (TOP_BRAND_ICON_HEIGHT
+  // já está em pixels reais do Feed, então multiplicar pela razão pura dá o
+  // fontSize certo direto, sem precisar escalar de novo por px()).
+  const wordmarkFontSize = Math.max(1, Math.round(TOP_BRAND_ICON_HEIGHT * WORDMARK_FONT_SIZE_FRAC_OF_ICON_HEIGHT));
+  const wordmarkBuf = await sharp({
+    text: {
+      text: `<span foreground="#ffffff" weight="800">${escapeXml("O VALOR CAPITAL")}</span>`,
+      font: `Inter ${wordmarkFontSize}`,
+      fontfile: HEADLINE_FONT_PATH,
+      align: "center", rgba: true, dpi: 72, wrap: "none"
+    }
+  }).png().toBuffer();
+  const wordmarkMeta = await sharp(wordmarkBuf).metadata();
+  const wordmarkLeft = Math.round(PHOTO_LEFT + (PHOTO_WIDTH - (wordmarkMeta.width || 0)) / 2);
+  // Gap ícone->wordmark como fração do ícone, mesma proporção do Reel (28/145).
+  const wordmarkGap = Math.round(TOP_BRAND_ICON_HEIGHT * (28 / 145));
+  const wordmarkTop = topBrandTop + topBrandMeta.height + wordmarkGap;
+  const badgeTop = wordmarkTop + (wordmarkMeta.height || 0) + px(50); // folga clara, "distante do logo" (Roberto)
 
   const [frameBg, frameBorder, headlineLayers, badgeLayers] = await Promise.all([
     buildFrameBackground(),
@@ -574,8 +608,9 @@ export async function buildInstagramImageBuffer(sourceUrl, { title, bold, tags }
   ]);
   // Sombra leve só atrás do header (foto sem rodapé — nada pra escurecer
   // na base), mesmo espírito da sombra dos Reels, calibrada pro bloco
-  // real do header (ícone+texto) deste template.
-  const headerShadowH = Math.min(PHOTO_HEIGHT_FRAMED, (topBrandTop - PHOTO_TOP) + topBrandH + px(70));
+  // real do header (ícone+wordmark, agora os dois reais, não mais a altura
+  // fixa do asset inteiro) deste template.
+  const headerShadowH = Math.min(PHOTO_HEIGHT_FRAMED, (wordmarkTop - PHOTO_TOP) + (wordmarkMeta.height || 0) + px(70));
   const headerShadow = await sharp(Buffer.from(`
     <svg width="${PHOTO_WIDTH}" height="${headerShadowH}" xmlns="http://www.w3.org/2000/svg">
       <defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1">
@@ -592,6 +627,7 @@ export async function buildInstagramImageBuffer(sourceUrl, { title, bold, tags }
       { input: photo, left: PHOTO_LEFT, top: PHOTO_TOP },
       { input: headerShadow, left: PHOTO_LEFT, top: PHOTO_TOP },
       { input: topBrand, top: topBrandTop, left: topBrandLeft },
+      { input: wordmarkBuf, top: wordmarkTop, left: wordmarkLeft },
       ...badgeLayers,
       ...headlineLayers,
       { input: frameBorder, left: 0, top: 0 }
