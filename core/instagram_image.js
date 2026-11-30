@@ -298,15 +298,25 @@ const MOLDURA_YELLOW = "#F7FA14";
 // (PHOTO_WIDTH/PHOTO_HEIGHT_FRAMED), não mais à tela inteira — mesma
 // proporção medida nos 2 vídeos de referência do Reel (91% da largura do
 // vídeo, ~57,5% da altura do vídeo até o fim da caixa).
+//
+// 30/11/2026 (correção) — maxFontSize/minFontSize/paddingY/radius/lineGap
+// estavam copiados com valores MAIORES que os reais do Reel (HEADLINE_BOX
+// em scripts/render-instagram-reel.mjs, confirmado via grep como a
+// constante realmente usada por buildHeadlineLayer(), não código morto).
+// Isso inflava a caixa amarela do Feed bem além do que a referência mostra
+// (medido: caixa real ocupa ~10,9% da altura do quadro; com os valores
+// errados a nossa chegava a 23,6% — mais que o dobro), empurrando o texto
+// pra cima e cobrindo rosto nas fotos. Valores agora copiados 1:1 do Reel
+// (escalados por px() só onde a métrica depende de resolução de tela).
 const MOLDURA_BOX = {
   width: Math.round(PHOTO_WIDTH * 0.91),
-  paddingX: px(40),
-  paddingY: px(34),
-  radius: px(22),
+  paddingX: px(36),
+  paddingY: px(28),
+  radius: px(20),
   maxLines: 4,
-  maxFontSize: px(54),
-  minFontSize: px(34),
-  lineGap: 1.16,
+  maxFontSize: px(42),
+  minFontSize: px(30),
+  lineGap: 1.18,
   bottomAnchor: PHOTO_TOP + Math.round(PHOTO_HEIGHT_FRAMED * 0.575)
 };
 const TOP_BRAND_PATH = new URL("../public/assets/ig-top-brand-ovc.png", import.meta.url);
