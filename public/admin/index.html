@@ -5770,6 +5770,94 @@ function ReelsSituacao() {
   );
 }
 
+// 30/11/2026 — Roberto: "não haverá publicação automática no feed... você
+// vai criar um fluxo idêntico ao fluxo de aprovação e edição dos vídeos,
+// dos Reels... para que eu tenha total autonomia de manipular e publicar
+// ou recusar ou revisar as publicações que vão para o Instagram antes
+// delas irem." Mesmo molde de ReelsSituacao acima, só que mais simples —
+// a imagem do Feed já vem pronta na hora (prepareInstagramImage roda
+// síncrono dentro da própria function, sem fila assíncrona de ffmpeg).
+function FeedFilaAprovacao() {
+  const [grupos, setGrupos] = useState(null);
+  const [erro, setErro] = useState('');
+  const [busy, setBusy] = useState(null);
+  const carregar = async () => {
+    try {
+      const sel = 'id,titulo,status,published_at,metrics';
+      const { data, error } = await sb.from('posts').select(sel).not('metrics->instagram_feed_template','is',null).order('updated_at',{ascending:false}).limit(200);
+      if (error) throw error;
+      const itens = (data||[]).map(p=>({...p, m: metricsObj(p)}));
+      setGrupos({
+        aguardando: itens.filter(p => p.m.instagram_feed_template?.status==='ready' && p.m.instagram_feed_template?.aprovado!==true),
+        aprovados: itens.filter(p => p.m.instagram_feed_template?.aprovado===true && !p.m.instagram?.ig_id)
+          .sort((a,b)=>(Date.parse(a.m.instagram_feed_template?.aprovado_em||'')||0)-(Date.parse(b.m.instagram_feed_template?.aprovado_em||'')||0)),
+        erro: itens.filter(p => p.m.instagram_feed_template?.status==='error'),
+        publicados: itens.filter(p => p.m.instagram?.ig_id).slice(0,15)
+      });
+      setErro('');
+    } catch(e) { setErro(e.message||String(e)); }
+  };
+  useEffect(()=>{ carregar(); const t=setInterval(carregar,30000); return ()=>clearInterval(t); },[]);
+  const chamar = async (action, post_id, extra) => {
+    setBusy(post_id);
+    try {
+      const r = await fetch('/api/manage', { method:'POST', headers:{'Content-Type':'application/json','x-admin-password':ADMIN_PASS}, body: JSON.stringify({action, post_id, ...(extra||{})}) });
+      const d = await r.json();
+      if (!d.ok) alert('❌ ' + (d.error||'falha'));
+    } catch(e) { alert('❌ Erro de conexão: ' + e.message); }
+    finally { setBusy(null); carregar(); }
+  };
+  const Secao = ({titulo, sub, cor, itens, children}) => (
+    <div className="panel" style={{marginBottom:18}}>
+      <div className="panel-header"><span className="panel-title"><span style={{color:cor}}>●</span> {titulo} <span style={{color:'var(--t3)',fontWeight:400,fontSize:12}}>({itens?itens.length:'…'})</span></span></div>
+      <div style={{padding:'6px 20px 14px'}}>
+        {sub&&<div style={{fontSize:12,color:'var(--t2)',margin:'6px 0 8px'}}>{sub}</div>}
+        {itens&&itens.length===0?<div style={{fontSize:12,color:'var(--t3)',padding:'8px 0'}}>Nada aqui agora.</div>:children}
+      </div>
+    </div>
+  );
+  const linha = {display:'grid',gap:10,alignItems:'center',padding:'9px 0',borderBottom:'1px solid var(--border)',fontSize:13};
+  const g = grupos || {};
+  return (
+    <div>
+      <div className="page-header"><div className="page-title">🖼️ Fila do Feed</div><div className="page-sub">Nada mais publica sozinho no feed do Instagram do OVC. Veja a imagem e a legenda montadas, e aprove, recuse ou peça pra remontar.</div></div>
+      <div className="page-body">
+        {erro&&<div className="alert-banner yellow"><span>❌</span><span>{erro}</span></div>}
+        <Secao titulo="Prontos para você aprovar" cor="#fbbf24" itens={g.aguardando} sub="Imagem e legenda já montadas — do jeito que vão sair no Instagram.">
+          {(g.aguardando||[]).map(p=>{ const t=p.m.instagram_feed_template||{}; return (
+            <div key={p.id} style={{display:'grid',gridTemplateColumns:'120px minmax(0,1fr) auto auto auto',gap:12,alignItems:'start',padding:'10px 0',borderBottom:'1px solid var(--border)',fontSize:13}}>
+              {t.image_url?<img src={t.image_url} style={{width:120,height:120,objectFit:'cover',borderRadius:6,background:'#000'}}/>:<div style={{width:120,height:120,borderRadius:6,background:'var(--input)',display:'flex',alignItems:'center',justifyContent:'center',fontSize:11,color:'var(--t3)',textAlign:'center'}}>sem prévia</div>}
+              <div>
+                <div style={{fontWeight:700}}>{p.titulo}</div>
+                <div style={{fontSize:11,color:'var(--t3)',marginTop:6,whiteSpace:'pre-wrap',maxHeight:90,overflow:'auto',lineHeight:1.5}}>{t.caption_preview}</div>
+                <div style={{fontSize:11,color:'var(--t3)',marginTop:4}}>@{t.username||'?'}</div>
+              </div>
+              <button className="btn btn-success btn-sm" disabled={busy===p.id} onClick={()=>chamar('feed_aprovar', p.id, {aprovado:true})}>{busy===p.id?'...':'✅ Aprovar'}</button>
+              <button className="btn btn-secondary btn-sm" disabled={busy===p.id} onClick={()=>chamar('feed_remontar', p.id)}>🔄 Remontar</button>
+              <button className="btn btn-secondary btn-sm" style={{color:'var(--red)'}} disabled={busy===p.id} onClick={()=>{ if(confirm('Recusar esta matéria? Ela nunca mais entra na fila de aprovação do feed.')) chamar('feed_rejeitar', p.id); }}>🚫 Recusar</button>
+            </div>
+          ); })}
+        </Secao>
+        <Secao titulo="Aprovados, esperando a vez" cor="#60a5fa" itens={g.aprovados} sub="Já aprovados — saem sozinhos na próxima vez que o feed publicar, do mais antigo aprovado pro mais novo.">
+          {(g.aprovados||[]).map((p,i)=> <div key={p.id} style={{...linha,gridTemplateColumns:'28px minmax(0,1fr) auto'}}><span style={{color:'var(--t3)'}}>{i+1}º</span><span>{p.titulo}</span><button className="btn btn-secondary btn-sm" disabled={busy===p.id} onClick={()=>chamar('feed_aprovar', p.id, {aprovado:false})}>Tirar</button></div>)}
+        </Secao>
+        <Secao titulo="Com erro ao montar" cor="#f87171" itens={g.erro} sub="A imagem/legenda não foram montadas. Tente remontar.">
+          {(g.erro||[]).map(p=>{ const t=p.m.instagram_feed_template||{}; return (
+            <div key={p.id} style={{display:'grid',gridTemplateColumns:'minmax(0,1fr) auto',gap:10,alignItems:'center',padding:'9px 0',borderBottom:'1px solid var(--border)',fontSize:13}}>
+              <span>{p.titulo}<div style={{fontSize:11,color:'#f87171',marginTop:3}}>{String(t.error||'sem detalhe').slice(0,220)}</div></span>
+              <button className="btn btn-secondary btn-sm" disabled={busy===p.id} onClick={()=>chamar('feed_remontar', p.id)}>🔄 Tentar de novo</button>
+            </div>
+          ); })}
+        </Secao>
+        <Secao titulo="Publicados recentemente" cor="#4ade80" itens={g.publicados}>
+          {(g.publicados||[]).map(p=>{ const r=p.m.instagram||{}; return (
+            <div key={p.id} style={{...linha,gridTemplateColumns:'minmax(0,1fr) auto auto'}}><span>{p.titulo}</span><span style={{fontSize:12,color:'#f472b6'}}>@{r.username||'?'}</span><span style={{fontSize:12,color:'var(--t3)'}}>{r.published_at?fmt(r.published_at):''}</span></div>); })}
+        </Secao>
+      </div>
+    </div>
+  );
+}
+
 // Grupos do menu. Cada item pode ter abas (telas que antes eram separadas).
 const MENU = [
   {grupo:'Conteúdo', itens:[
@@ -5788,6 +5876,7 @@ const MENU = [
       {id:'videos',label:'🎬 Colocar vídeo numa matéria',comp:VideosAdmin}
     ]},
     {id:'instagram',label:'Instagram',icon:'📱',abas:[
+      {id:'fila_feed',label:'🖼️ Fila do Feed',comp:FeedFilaAprovacao},
       {id:'automacao',label:'⏱️ Automação',comp:AutomacaoInstagram},
       {id:'contas',label:'🔑 Contas',comp:ContasInstagram}
     ]},
