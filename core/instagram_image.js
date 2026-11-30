@@ -8,6 +8,51 @@ const H = 1800;
 const SCALE = W / 1080;
 const px = value => Math.round(value * SCALE);
 const PHOTO_HEIGHT = px(960);
+// 30/11/2026 — Roberto: "precisa sim ver e rever tudo... isso deve ser
+// aplicado para REELS e FEED. Ou seja, TUDO - A unica diferenca e que nos
+// posts de FEED, nao teremos os dados e informacoes do ovc no rodape.
+// somente no topo - mas seguirá o modelo dos reels, com moldura e a porra
+// toda." Mesmos valores REAIS medidos nos 2 vídeos de referência dele (ver
+// scripts/render-instagram-reel.mjs, REEL_BORDA_MARGEM/FRAME_CONTENT_INSET/
+// FRAME_BG_STOPS), escalados pela mesma fração SCALE/px() já usada pra
+// manter paridade de proporção entre Reel e Feed.
+const FRAME_BORDA_COR = "#D4AF37"; // mesma cor dourada de sempre (REEL_BORDA_COR_PADRAO)
+const FRAME_BORDA_MARGEM = px(55);
+const FRAME_BORDA_ESPESSURA = px(18);
+const FRAME_CONTENT_INSET = px(108); // moldura + passe-partout até a foto real, nos 4 lados
+const PHOTO_LEFT = FRAME_CONTENT_INSET;
+const PHOTO_TOP = FRAME_CONTENT_INSET;
+const PHOTO_WIDTH = W - FRAME_CONTENT_INSET * 2;
+const PHOTO_HEIGHT_FRAMED = H - FRAME_CONTENT_INSET * 2;
+const PHOTO_RIGHT = PHOTO_LEFT + PHOTO_WIDTH;
+const PHOTO_BOTTOM = PHOTO_TOP + PHOTO_HEIGHT_FRAMED;
+// Mesmos stops reais medidos (FRAME_BG_STOPS no Reel) — duplicados aqui de
+// propósito, mesmo padrão de duplicação já usado no projeto (zero import
+// cruzado entre o pipeline de Reel standalone do GitHub Actions e este
+// módulo, que roda dentro da function serverless).
+const FRAME_BG_STOPS = [
+  [0, "#ffffff"], [12.5, "#f4f4f4"], [25, "#cccccc"], [37.5, "#7b7979"],
+  [46.9, "#433e40"], [56.25, "#272224"], [65.6, "#1d181a"], [75, "#181617"],
+  [81.25, "#141213"], [100, "#141213"]
+];
+async function buildFrameBackground() {
+  const stops = FRAME_BG_STOPS.map(([offset, color]) => `<stop offset="${offset}%" stop-color="${color}"/>`).join("\n          ");
+  return sharp(Buffer.from(`
+    <svg width="${W}" height="${H}" xmlns="http://www.w3.org/2000/svg">
+      <defs><linearGradient id="frame" x1="0" y1="0" x2="0" y2="1">
+        ${stops}
+      </linearGradient></defs>
+      <rect width="${W}" height="${H}" fill="url(#frame)"/>
+    </svg>`)).png().toBuffer();
+}
+async function buildFrameBorderLayer() {
+  return sharp(Buffer.from(
+    `<svg width="${W}" height="${H}" xmlns="http://www.w3.org/2000/svg">` +
+    `<rect x="${FRAME_BORDA_MARGEM + FRAME_BORDA_ESPESSURA / 2}" y="${FRAME_BORDA_MARGEM + FRAME_BORDA_ESPESSURA / 2}" ` +
+    `width="${W - 2 * FRAME_BORDA_MARGEM - FRAME_BORDA_ESPESSURA}" height="${H - 2 * FRAME_BORDA_MARGEM - FRAME_BORDA_ESPESSURA}" ` +
+    `fill="none" stroke="${FRAME_BORDA_COR}" stroke-width="${FRAME_BORDA_ESPESSURA}"/></svg>`
+  )).png().toBuffer();
+}
 const BUCKET = "post-images";
 const PREFIX = "instagram";
 const OVERLAY_PATH = new URL("../public/assets/ig-overlay-ovc-canva.png", import.meta.url);
@@ -93,11 +138,7 @@ function resolveBadgeCategory(tags) {
   const canon = BADGE_LABELS[first] ? first : (BADGE_ALIASES[first] || first);
   return BADGE_LABELS[canon] ? canon : null; // null = assunto sem categoria reconhecida, não desenha nada
 }
-const BADGE_MARGIN_LEFT = px(46);
-// Logo do topo termina em ~px(160) (ver TOP_BRAND_* abaixo) — y=px(200)
-// deixa uma folga clara visível, "distante do logo" (Roberto pediu
-// explicitamente pra não ficar colado nele).
-const BADGE_TOP = px(200);
+const BADGE_MARGIN_LEFT = PHOTO_LEFT + px(46);
 const BADGE_FONT_SIZE = px(24);
 const BADGE_PAD_X = px(24);
 const BADGE_PAD_Y = px(12);
@@ -108,7 +149,11 @@ const BADGE_PAD_Y = px(12);
 // pelo librsvg usado por sharp.
 const BADGE_SHADOW_BLUR = px(4);
 const BADGE_SHADOW_OFFSET = px(2);
-async function buildCategoryBadgeLayers(tags) {
+// 30/11/2026 — badgeTop agora é um parâmetro (posição real calculada em
+// buildInstagramImageBuffer, logo abaixo de onde o logo do topo REALMENTE
+// termina — o logo cresceu, ver TOP_BRAND_ICON_HEIGHT acima), não mais uma
+// constante fixa que ficaria desalinhada com o novo tamanho do header.
+async function buildCategoryBadgeLayers(tags, badgeTop) {
   const cat = resolveBadgeCategory(tags);
   if (!cat) return [];
   const label = BADGE_LABELS[cat].toUpperCase();
@@ -137,8 +182,8 @@ async function buildCategoryBadgeLayers(tags) {
     `<rect x="${pad}" y="${pad}" width="${pillW}" height="${pillH}" rx="${radius}" ry="${radius}" fill="${color}"/></svg>`
   )).png().toBuffer();
   return [
-    { input: pillWithShadow, top: BADGE_TOP - pad, left: BADGE_MARGIN_LEFT - pad },
-    { input: textBuf, top: BADGE_TOP + Math.round((pillH - textH) / 2), left: BADGE_MARGIN_LEFT + BADGE_PAD_X }
+    { input: pillWithShadow, top: badgeTop - pad, left: BADGE_MARGIN_LEFT - pad },
+    { input: textBuf, top: badgeTop + Math.round((pillH - textH) / 2), left: BADGE_MARGIN_LEFT + BADGE_PAD_X }
   ];
 }
 
@@ -248,8 +293,13 @@ function wrapHeadline(text, fontSize, maxWidth, maxLines) {
 // arriscar mudar o comportamento do caminho bold/capa de Reel (ainda sem
 // nenhum chamador real, mas intocado de propósito, fora do escopo pedido).
 const MOLDURA_YELLOW = "#F7FA14";
+// 30/11/2026 — moldura/margem reais aplicadas (ver FRAME_* acima): largura
+// e posição da caixa amarela agora relativas ao retângulo reduzido da foto
+// (PHOTO_WIDTH/PHOTO_HEIGHT_FRAMED), não mais à tela inteira — mesma
+// proporção medida nos 2 vídeos de referência do Reel (91% da largura do
+// vídeo, ~57,5% da altura do vídeo até o fim da caixa).
 const MOLDURA_BOX = {
-  width: Math.round(W * 0.88),
+  width: Math.round(PHOTO_WIDTH * 0.91),
   paddingX: px(40),
   paddingY: px(34),
   radius: px(22),
@@ -257,7 +307,7 @@ const MOLDURA_BOX = {
   maxFontSize: px(54),
   minFontSize: px(34),
   lineGap: 1.16,
-  bottomAnchor: Math.round(H * 0.92)
+  bottomAnchor: PHOTO_TOP + Math.round(PHOTO_HEIGHT_FRAMED * 0.575)
 };
 const TOP_BRAND_PATH = new URL("../public/assets/ig-top-brand-ovc.png", import.meta.url);
 // 17/11/2026 — Roberto: "a posição do ícone do cabeçalho... deve ser
@@ -269,19 +319,19 @@ const TOP_BRAND_PATH = new URL("../public/assets/ig-top-brand-ovc.png", import.m
 // altura de banda fixa (280px) sem relação nenhuma com o tamanho real do
 // ícone nos Reels.
 // Fix: asset recortado justo (ver ig-top-brand-ovc.png, só 2px de
-// margem em volta de ícone+wordmark) + as 2 frações abaixo, copiadas
-// direto das constantes canônicas do Reel (DUAL_LOGO_TOP_Y=70,
-// DUAL_LOGO_BOX=170, HEIGHT=1920 — scripts/render-instagram-reel.mjs) —
-// o ícone do feed agora nasce do mesmo tamanho/posição relativa que o
-// ícone do OVC nos Reels, só que com o nome "O VALOR CAPITAL" embutido
-// no mesmo asset, logo abaixo (Reels não têm wordmark nenhum — pedido
-// explícito e diferente desse, mantido).
-// 17/11/2026 — Reel reduzido de DUAL_LOGO_BOX=170 pra 90 (Roberto: "os dois
-// ícones estão maiores do que qualquer outra coisa. Está ridículo.") —
-// essas frações são re-derivadas dos valores NOVOS do Reel, pra manter a
-// paridade de proporção pedida ("mesma proporção para Reels e para Feed").
-const TOP_BRAND_ICON_TOP_MARGIN_FRAC = 70 / 1920; // = DUAL_LOGO_TOP_Y / HEIGHT do Reel
-const TOP_BRAND_ICON_HEIGHT_FRAC = 90 / 1920; // = DUAL_LOGO_BOX / HEIGHT do Reel
+// margem em volta de ícone+wordmark), escalado pro tamanho real do ícone.
+//
+// 30/11/2026 — Roberto: "os logos do OVC maiores que anteriormente...
+// isso deve ser aplicado para REELS e FEED". Posição/tamanho agora
+// copiados DIRETO dos valores absolutos do header novo do Reel (ícone
+// colado ~26px abaixo do início do vídeo, altura 145px — ver
+// buildHeaderLayers() em scripts/render-instagram-reel.mjs), escalados
+// por px() (mesma convenção já usada neste arquivo pra todo valor "emprestado"
+// do Reel, independente da proporção W:H ser diferente entre Feed e Reel)
+// e ancorados no retângulo reduzido da foto (PHOTO_TOP), não mais na tela
+// inteira.
+const TOP_BRAND_ICON_TOP = PHOTO_TOP + px(26);
+const TOP_BRAND_ICON_HEIGHT = px(145);
 // Posição do ícone DENTRO do asset ig-top-brand-ovc.png (301x140, medido
 // uma vez com PIL — ink começa a 2px de toda borda, ícone só vai até y=79):
 const TOP_BRAND_NATIVE_W = 301;
@@ -341,12 +391,10 @@ async function buildMolduraHeadlineLayers(title) {
   ];
 }
 
-// Degrade bem pequeno e baixo (opcional — Roberto: "pode ate deixar"), só
-// pra dar uma leve profundidade atrás da caixa amarela — NÃO é mais
-// necessário pra legibilidade (o texto agora sempre fica sobre uma caixa
-// opaca, nunca direto sobre a foto). Começa em ~74% da altura, termina
-// numa opacidade baixa — bem menor e mais pra baixo que a banda preta
-// sólida de ~47% que existia antes.
+// DESATIVADA (30/11/2026) — substituída pelo fundo "moldura de quadro"
+// real (buildFrameBackground()) + sombra calibrada só atrás do header
+// (headerShadow, dentro de buildInstagramImageBuffer) do template novo.
+// Mantida intacta, não apagada, nenhum chamador real hoje.
 async function buildFeedGradient() {
   const topPct = 74;
   return Buffer.from(`
@@ -463,40 +511,66 @@ export async function buildInstagramImageBuffer(sourceUrl, { title, bold, tags }
       .toBuffer();
   }
 
-  // 17/11/2026 — template novo do feed (ver comentário de MOLDURA_YELLOW
-  // acima). Foto preenche o quadro INTEIRO — mesmo algoritmo de recorte
-  // inteligente de sempre (fit:"cover" + attention), só numa caixa mais
-  // alta; nenhum recorte novo/diferente foi introduzido. Degrade pequeno
-  // e baixo opcional, logo+nome do OVC só no topo (sem handle/site/
-  // tagline), manchete real da matéria sempre dentro da caixa amarela.
+  // 30/11/2026 — Roberto: "precisa sim ver e rever tudo... isso deve ser
+  // aplicado para REELS e FEED. Ou seja, TUDO - A unica diferenca e que nos
+  // posts de FEED, nao teremos os dados e informacoes do ovc no rodape.
+  // somente no topo - mas seguirá o modelo dos reels, com moldura e a
+  // porra toda." + "o video nao esta ocupando todo o espaco da moldura" +
+  // "os logos do OVC maiores que anteriormente" — mesmo template dos
+  // Reels (ver scripts/render-instagram-reel.mjs): fundo "moldura de
+  // quadro" (gradiente metálico real) cobrindo toda a imagem, moldura
+  // dourada numa margem fixa, passe-partout até a foto REAL (que não
+  // ocupa mais o quadro inteiro), header maior sobreposto na foto, sombra
+  // leve só atrás do header (a foto não tem rodapé, então não precisa de
+  // sombra na base), manchete na mesma posição relativa dos Reels.
   const photo = await sharp(source)
     .rotate()
-    .resize(W, H, { fit: "cover", position: sharp.strategy.attention })
+    .resize(PHOTO_WIDTH, PHOTO_HEIGHT_FRAMED, { fit: "cover", position: sharp.strategy.attention })
     .png()
     .toBuffer();
   // Escala o asset pelo tamanho real do ÍCONE (não pela banda inteira) —
-  // garante que o ícone saia com a mesma altura proporcional do ícone do
-  // Reel, e posiciona pra o topo do ícone cair na mesma margem
-  // proporcional também (ver constantes TOP_BRAND_* acima).
-  const topBrandScale = (TOP_BRAND_ICON_HEIGHT_FRAC * H) / TOP_BRAND_ICON_HEIGHT_IN_ASSET;
+  // garante que o ícone saia com a mesma altura do header novo do Reel
+  // (ver TOP_BRAND_ICON_TOP/HEIGHT acima).
+  const topBrandScale = TOP_BRAND_ICON_HEIGHT / TOP_BRAND_ICON_HEIGHT_IN_ASSET;
   const topBrandW = Math.round(TOP_BRAND_NATIVE_W * topBrandScale);
   const topBrandH = Math.round(TOP_BRAND_NATIVE_H * topBrandScale);
   const topBrand = await sharp(readFileSync(TOP_BRAND_PATH))
     .resize(topBrandW, topBrandH, { fit: "fill" })
     .png()
     .toBuffer();
-  const topBrandLeft = Math.round((W - topBrandW) / 2);
-  const topBrandTop = Math.round(TOP_BRAND_ICON_TOP_MARGIN_FRAC * H - TOP_BRAND_ICON_TOP_IN_ASSET * topBrandScale);
-  const gradient = await buildFeedGradient();
-  const headlineLayers = await buildMolduraHeadlineLayers(title);
-  const badgeLayers = await buildCategoryBadgeLayers(tags);
+  const topBrandLeft = Math.round(PHOTO_LEFT + (PHOTO_WIDTH - topBrandW) / 2);
+  const topBrandTop = Math.round(TOP_BRAND_ICON_TOP - TOP_BRAND_ICON_TOP_IN_ASSET * topBrandScale);
+  const badgeTop = topBrandTop + topBrandH + px(50); // folga clara, "distante do logo" (Roberto)
 
-  return sharp(photo)
+  const [frameBg, frameBorder, headlineLayers, badgeLayers] = await Promise.all([
+    buildFrameBackground(),
+    buildFrameBorderLayer(),
+    buildMolduraHeadlineLayers(title),
+    buildCategoryBadgeLayers(tags, badgeTop)
+  ]);
+  // Sombra leve só atrás do header (foto sem rodapé — nada pra escurecer
+  // na base), mesmo espírito da sombra dos Reels, calibrada pro bloco
+  // real do header (ícone+texto) deste template.
+  const headerShadowH = Math.min(PHOTO_HEIGHT_FRAMED, (topBrandTop - PHOTO_TOP) + topBrandH + px(70));
+  const headerShadow = await sharp(Buffer.from(`
+    <svg width="${PHOTO_WIDTH}" height="${headerShadowH}" xmlns="http://www.w3.org/2000/svg">
+      <defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#000000" stop-opacity="0.36"/>
+        <stop offset="75%" stop-color="#000000" stop-opacity="0.10"/>
+        <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+      </linearGradient></defs>
+      <rect width="${PHOTO_WIDTH}" height="${headerShadowH}" fill="url(#g)"/>
+    </svg>`)).png().toBuffer();
+
+  return sharp({ create: { width: W, height: H, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 1 } } })
     .composite([
-      { input: gradient, top: 0, left: 0 },
+      { input: frameBg, left: 0, top: 0 },
+      { input: photo, left: PHOTO_LEFT, top: PHOTO_TOP },
+      { input: headerShadow, left: PHOTO_LEFT, top: PHOTO_TOP },
       { input: topBrand, top: topBrandTop, left: topBrandLeft },
       ...badgeLayers,
-      ...headlineLayers
+      ...headlineLayers,
+      { input: frameBorder, left: 0, top: 0 }
     ])
     .jpeg({ quality: 100, chromaSubsampling: "4:4:4" })
     .toBuffer();
