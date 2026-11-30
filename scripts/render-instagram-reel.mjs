@@ -1079,11 +1079,25 @@ async function buildFrameBackgroundPng() {
 // cortar NADA, encaixado centralizado no topo do retângulo do vídeo —
 // nunca testado com exemplo real dele; se não bater com o que ele espera
 // pro caso deitado, ajustar quando ele mandar um exemplo).
-// fitMode "custom" (editor de arrastar), containCropRatios/sanitizeLayout
-// e o enquadramento automático do Metrópoles continuam DESATIVADOS por
-// ora — eram pensados pro frame INTEIRO 1920 de altura e pro fundo preto
-// sólido de antes de 17/11/2026, não pra este retângulo reduzido com
-// passe-partout. Nada foi apagado, só não são chamados daqui ainda.
+// fitMode "custom" (reposicionamento livre do rect) e o enquadramento
+// automático do Metrópoles continuam DESATIVADOS por ora — eram pensados
+// pro frame INTEIRO 1920 de altura e pro fundo preto sólido de antes de
+// 17/11/2026, não pra este retângulo reduzido com passe-partout. Nada foi
+// apagado, só não são chamados daqui ainda.
+//
+// 30/11/2026 — Roberto: "se eu estou montando o video assim, é isso
+// exatamente que deve entrar na moldura, o sistema ainda está recortanto
+// mais, sem eu mandar". Causa raiz real confirmada: sanitizeLayout() nunca
+// era chamada aqui dentro — o recorte real SEMPRE usava os defaults fixos
+// de watermark_crop_top/bottom/side, que nunca são escritos em lugar
+// nenhum do sistema (confirmado via grep no repo inteiro) e por isso
+// sempre caem no fallback 16%/2%/4% — ignorando por completo o que o
+// editor do admin salva em layout.crop via reels_set_layout. RECONECTADO
+// abaixo: quando existe layout manual válido, o recorte real usa EXATAMENTE
+// as 4 fraçoes dele (esquerda/topo/direita/baixo, cada lado independente —
+// os sliders do editor já permitem cortar só um lado), sem nenhum corte
+// extra por cima. Só cai nos defaults de sempre (por orientação) quando
+// não existe layout manual válido.
 async function runFfmpeg(job, inputPath, overlayPath, outputPath, sourceDims) {
   const manualTrim = sanitizeTrim(job.layout?.trim);
   // Com fim escolhido no editor, a detecção automática de encerramento
@@ -1107,21 +1121,41 @@ async function runFfmpeg(job, inputPath, overlayPath, outputPath, sourceDims) {
     ? Math.min(trimmedDuration, REELS_MAX_DURATION_SECONDS)
     : REELS_MAX_DURATION_SECONDS;
 
-  // Recorte de segurança pra marca d'água/logo de outra emissora — mesmos
-  // defaults de sempre (modo vertical original), aplicado ANTES do
-  // cover/contain pra dentro do retângulo reduzido do vídeo.
-  const cropTop = clampCrop(job.watermark_crop_top, 0.16, 0.25);
-  const cropBottom = clampCrop(job.watermark_crop_bottom, 0.02, 0.15);
-  const cropSide = clampCrop(job.watermark_crop_side, 0.04, 0.15);
-  const cropWidth = 1 - cropSide * 2;
-  const cropHeight = 1 - cropTop - cropBottom;
-  const cropFilter = `crop=trunc(iw*${cropWidth}/2)*2:trunc(ih*${cropHeight}/2)*2:trunc(iw*${cropSide}/2)*2:trunc(ih*${cropTop}/2)*2`;
-
   const horizontal = Boolean(sourceDims && sourceDims.width >= sourceDims.height);
+  const manualLayout = sanitizeLayout(job.layout);
+
+  // Recorte real do vídeo: layout manual do editor do admin (quando
+  // válido) sempre vence, lado a lado, sem nenhum corte extra por cima do
+  // que Roberto configurou. Sem layout manual, cai no default de sempre
+  // por orientação (vertical: recorte de segurança contra marca d'água/
+  // logo de terceiro; horizontal: recorte mais moderado já existente).
+  let cropTop, cropBottom, cropLeft, cropRight;
+  if (manualLayout) {
+    cropTop = manualLayout.crop.t;
+    cropBottom = manualLayout.crop.b;
+    cropLeft = manualLayout.crop.l;
+    cropRight = manualLayout.crop.r;
+  } else if (horizontal) {
+    const def = containCropRatios(job);
+    cropTop = def.cropTop;
+    cropBottom = def.cropBottom;
+    cropLeft = def.cropSide;
+    cropRight = def.cropSide;
+  } else {
+    cropTop = clampCrop(job.watermark_crop_top, 0.16, 0.25);
+    cropBottom = clampCrop(job.watermark_crop_bottom, 0.02, 0.15);
+    cropLeft = clampCrop(job.watermark_crop_side, 0.04, 0.15);
+    cropRight = cropLeft;
+  }
+  const cropWidth = 1 - cropLeft - cropRight;
+  const cropHeight = 1 - cropTop - cropBottom;
+  const cropFilter = `crop=trunc(iw*${cropWidth}/2)*2:trunc(ih*${cropHeight}/2)*2:trunc(iw*${cropLeft}/2)*2:trunc(ih*${cropTop}/2)*2`;
+
   // "cover": recorte central, preenche VIDEO_WIDTH x VIDEO_HEIGHT por
   // completo (vertical/quadrado — os 2 exemplos reais de Roberto).
-  // "contain": sem cortar nada, encaixado no topo do retângulo do vídeo,
-  // centralizado horizontalmente (vídeo deitado — sem exemplo real ainda).
+  // "contain": sem cortar nada além do recorte de segurança/manual acima,
+  // encaixado no topo do retângulo do vídeo, centralizado horizontalmente
+  // (vídeo deitado — sem exemplo real ainda).
   const videoFilter = horizontal
     ? `${cropFilter},scale=${VIDEO_WIDTH}:${VIDEO_HEIGHT}:force_original_aspect_ratio=decrease:flags=lanczos,${NITIDEZ},setsar=1,fps=30`
     : `${cropFilter},scale=${VIDEO_WIDTH}:${VIDEO_HEIGHT}:force_original_aspect_ratio=increase:flags=lanczos,crop=${VIDEO_WIDTH}:${VIDEO_HEIGHT},${NITIDEZ},setsar=1,fps=30`;
