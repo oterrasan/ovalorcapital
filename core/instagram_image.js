@@ -45,19 +45,30 @@ async function buildFrameBackground() {
       <rect width="${W}" height="${H}" fill="url(#frame)"/>
     </svg>`)).png().toBuffer();
 }
-async function buildFrameBorderLayer() {
+// 01/12/2026 — Roberto: "EDITOR IDENTICO AO EDITOR DOS REELS... IGUAL EM
+// TODAS AS FUNCIONALIDADES" — cor da borda agora um parâmetro, mesmo
+// vocabulário/validação de sanitizeBordaCor() em
+// scripts/render-instagram-reel.mjs (duplicado aqui de propósito, mesmo
+// padrão de zero-import-cruzado já usado no projeto). undefined/inválido
+// = cor padrão dourada de sempre (FRAME_BORDA_COR), sem mudança nenhuma
+// pro caso automático.
+function sanitizeFeedBordaCor(raw) {
+  return /^#[0-9a-fA-F]{6}$/.test(String(raw || "")) ? String(raw).toLowerCase() : null;
+}
+async function buildFrameBorderLayer(bordaCor) {
+  const cor = sanitizeFeedBordaCor(bordaCor) || FRAME_BORDA_COR;
   return sharp(Buffer.from(
     `<svg width="${W}" height="${H}" xmlns="http://www.w3.org/2000/svg">` +
     `<rect x="${FRAME_BORDA_MARGEM + FRAME_BORDA_ESPESSURA / 2}" y="${FRAME_BORDA_MARGEM + FRAME_BORDA_ESPESSURA / 2}" ` +
     `width="${W - 2 * FRAME_BORDA_MARGEM - FRAME_BORDA_ESPESSURA}" height="${H - 2 * FRAME_BORDA_MARGEM - FRAME_BORDA_ESPESSURA}" ` +
-    `fill="none" stroke="${FRAME_BORDA_COR}" stroke-width="${FRAME_BORDA_ESPESSURA}"/></svg>`
+    `fill="none" stroke="${cor}" stroke-width="${FRAME_BORDA_ESPESSURA}"/></svg>`
   )).png().toBuffer();
 }
 const BUCKET = "post-images";
 const PREFIX = "instagram";
 const OVERLAY_PATH = new URL("../public/assets/ig-overlay-ovc-canva.png", import.meta.url);
 const HEADLINE_FONT_PATH = fileURLToPath(new URL("../public/assets/fonts/Inter-Variable.ttf", import.meta.url));
-const HEADLINE_VERSION = "canva-headline-v9-category-badge-1440";
+const HEADLINE_VERSION = "canva-headline-v10-feed-editor-paridade-reels";
 const HEADLINE_BOX = {
   y: px(705),
   width: px(780),
@@ -195,7 +206,12 @@ function escapeXml(value) {
     .replace(/"/g, "&quot;");
 }
 
-function estimateTextWidth(text, fontSize) {
+// `factor` (default 1, retrocompatível com todo chamador existente) —
+// calibração de largura por fonte, mesmo parâmetro de
+// scripts/render-instagram-reel.mjs, usado pelo editor de manchete do
+// Feed (buildFeedHeadlineLayer abaixo) quando Roberto escolhe uma fonte
+// diferente da Inter.
+function estimateTextWidth(text, fontSize, factor = 1) {
   let units = 0;
   for (const ch of String(text || "")) {
     if (ch === " ") units += 0.28;
@@ -203,7 +219,7 @@ function estimateTextWidth(text, fontSize) {
     else if ("MWÁÀÂÃÄÓÒÔÕÖÚÙÛÜÇQ".includes(ch)) units += 0.88;
     else units += 0.64;
   }
-  return units * fontSize;
+  return units * fontSize * factor;
 }
 
 function normalizeWord(value) {
@@ -240,22 +256,22 @@ function renderLineMarkup(line, highlightWord, state, color = true) {
   }).join("");
 }
 
-function truncateLine(line, fontSize, maxWidth) {
+function truncateLine(line, fontSize, maxWidth, factor = 1) {
   let value = String(line || "").trim();
-  while (value.length > 1 && estimateTextWidth(value + "…", fontSize) > maxWidth) {
+  while (value.length > 1 && estimateTextWidth(value + "…", fontSize, factor) > maxWidth) {
     value = value.replace(/\s+\S*$/, "").trim() || value.slice(0, -1).trim();
   }
   return value ? value + "…" : "";
 }
 
-function wrapHeadline(text, fontSize, maxWidth, maxLines) {
+function wrapHeadline(text, fontSize, maxWidth, maxLines, factor = 1) {
   const words = String(text || "").trim().split(/\s+/).filter(Boolean);
   const lines = [];
   let current = "";
 
   for (const word of words) {
     const candidate = current ? `${current} ${word}` : word;
-    if (!current || estimateTextWidth(candidate, fontSize) <= maxWidth) {
+    if (!current || estimateTextWidth(candidate, fontSize, factor) <= maxWidth) {
       current = candidate;
       continue;
     }
@@ -269,7 +285,8 @@ function wrapHeadline(text, fontSize, maxWidth, maxLines) {
   clipped[maxLines - 1] = truncateLine(
     [clipped[maxLines - 1], ...lines.slice(maxLines)].join(" "),
     fontSize,
-    maxWidth
+    maxWidth,
+    factor
   );
   return clipped;
 }
@@ -430,6 +447,257 @@ async function buildMolduraHeadlineLayers(title) {
   ];
 }
 
+// ══════════════════════════════════════════════════════════════════════
+// MANCHETE CUSTOMIZÁVEL — 01/12/2026, Roberto: "EU QUERO ESSA BUCETA DE
+// EDITOR IDENTICO AO EDITOR DOS REELS... IGUAL EM TODAS AS
+// FUNCIONALIDADES". Porta 1:1 de HEADLINE_FONTS/parseHighlightMarks/
+// buildHeadlineLayer em scripts/render-instagram-reel.mjs — duplicado de
+// propósito aqui (mesmo padrão de zero-import-cruzado já usado em todo o
+// projeto entre o pipeline standalone de Reels e este módulo, que roda
+// dentro da function serverless). NÃO toca em buildHeadlineLayers()/
+// HEADLINE_BOX*/renderLineMarkup() acima (caminho da capa de Reel, bold,
+// sem chamador real, intocado de propósito desde 17/11/2026) nem em
+// buildMolduraHeadlineLayers() (a manchete AUTOMÁTICA de sempre — segue
+// sendo o default quando Roberto não customiza nada, ver
+// buildInstagramImageBuffer abaixo).
+const FEED_HEADLINE_FONTS = {
+  inter: { label: "Inter", file: "Inter-Variable.ttf", pangoFamily: "Inter", weighted: true, widthFactor: 1 },
+  anton: { label: "Anton", file: "Anton.ttf", pangoFamily: "Anton", weighted: false, widthFactor: 0.692 },
+  oswald: { label: "Oswald Bold", file: "OswaldBold.ttf", pangoFamily: "OswaldBold", weighted: false, widthFactor: 0.802 },
+  montserrat: { label: "Montserrat ExtraBold", file: "MontserratExtraBold.ttf", pangoFamily: "MontserratExtraBold", weighted: false, widthFactor: 1.081 },
+  poppins: { label: "Poppins ExtraBold", file: "PoppinsExtraBold.ttf", pangoFamily: "PoppinsExtraBold", weighted: false, widthFactor: 0.991 }
+};
+const FEED_DEFAULT_HEADLINE_FONT = "inter";
+function feedHeadlineFontFor(key) {
+  return FEED_HEADLINE_FONTS[key] || FEED_HEADLINE_FONTS[FEED_DEFAULT_HEADLINE_FONT];
+}
+function feedHeadlineFontPath(font) {
+  return fileURLToPath(new URL(`../public/assets/fonts/${font.file}`, import.meta.url));
+}
+
+// "*PALAVRA* DE *DESTAQUE*" => texto sem asteriscos + quais palavras (por
+// posição) são destaque. Sem nenhum asterisco => null (destaque
+// automático). Porta exata de scripts/render-instagram-reel.mjs.
+function parseHighlightMarks(text) {
+  if (!/\*/.test(text)) return null;
+  const words = [];
+  const marks = [];
+  let on = false;
+  for (const raw of text.split(/\s+/).filter(Boolean)) {
+    let w = raw;
+    const opens = w.startsWith("*");
+    if (opens) { on = true; w = w.replace(/^\*+/, ""); }
+    const closes = /\*+$/.test(w);
+    w = w.replace(/\*+/g, "");
+    if (w) { words.push(w); marks.push(on); }
+    if (closes) on = false;
+  }
+  return { text: words.join(" "), marks };
+}
+
+// Unificado (10/11/2026 no Reel, portado aqui): a única fonte de cor por
+// palavra é state.colorByIndex (Map índice-global -> cor hex), construído
+// a partir de highlights:[{phrase,color}] (múltiplas cores) OU do antigo
+// *asterisco* (uma cor só) — sem isso, cada palavra nunca teria cor
+// própria. Espaço fica FORA de qualquer <span>, nunca some no render.
+function renderHeadlineMarkup(line, highlightWord, state) {
+  const parts = String(line || "").split(/(\s+)/);
+  return parts.map(part => {
+    if (!part) return "";
+    if (/^\s+$/.test(part)) return " ";
+    let color = state.color;
+    if (state.colorByIndex) {
+      const c = state.colorByIndex.get(state.index);
+      if (c) color = c;
+      state.index += 1;
+    } else {
+      const token = normalizeWord(part);
+      if (!state.used && highlightWord && token === highlightWord) {
+        color = state.highlightColor;
+        state.used = true;
+      }
+    }
+    return `<span foreground="${color}">${escapeXml(part)}</span>`;
+  }).join("");
+}
+
+// Caixa colorida atrás da manchete (estilo "moldura"), qualquer cor —
+// mesma mecânica visual de buildMolduraHeadlineLayers() acima, mas com
+// fonte/cor/posição/tamanho livres (editor). Porta de buildMolduraLayers()
+// no render script de Reel.
+async function buildFeedMolduraLayers(lines, fontSize, font, fontFile, boxWidth, bgColor, highlightWord, highlightState, centerX, bottomY) {
+  const paddingX = px(36);
+  const paddingY = px(28);
+  const radius = px(20);
+  const lineGap = 1.18;
+  const lineHeightPx = Math.round(fontSize * lineGap);
+  const boxHeight = paddingY * 2 + lineHeightPx * lines.length;
+  const box = await sharp(Buffer.from(
+    `<svg width="${boxWidth}" height="${boxHeight}" xmlns="http://www.w3.org/2000/svg">` +
+    `<rect x="0" y="0" width="${boxWidth}" height="${boxHeight}" rx="${radius}" ry="${radius}" fill="${bgColor}"/></svg>`
+  )).png().toBuffer();
+  const markup = lines.map(line => renderHeadlineMarkup(line, highlightWord, highlightState)).join("\n");
+  const text = await sharp({
+    text: {
+      text: font.weighted ? `<span weight="800">${markup}</span>` : markup,
+      font: `${font.pangoFamily} ${fontSize}`,
+      fontfile: fontFile,
+      align: "center", rgba: true, dpi: 72, wrap: "none"
+    }
+  }).png().toBuffer();
+  const meta = await sharp(text).metadata();
+  const boxTop = Math.max(0, Math.min(H - boxHeight, bottomY - boxHeight));
+  const boxLeft = Math.max(0, Math.min(W - boxWidth, Math.round(centerX - boxWidth / 2)));
+  const textLeft = boxLeft + Math.round((boxWidth - (meta.width || 0)) / 2);
+  const textTop = boxTop + Math.round((boxHeight - (meta.height || 0)) / 2);
+  return [
+    { input: box, left: boxLeft, top: boxTop },
+    { input: text, left: textLeft, top: textTop }
+  ];
+}
+
+// Manchete completa customizável — porta 1:1 de buildHeadlineLayer() em
+// scripts/render-instagram-reel.mjs, adaptada à escala px()/1080-
+// referência já usada em todo este arquivo (coordenadas x/y/tamanho/
+// largura chegam aqui em unidades de referência 1080, iguais ao que o
+// editor do admin grava e ao que o Reel usa — só a ESCALA final em pixels
+// reais muda entre os dois templates). `headline` já vem sanitizado por
+// _feedSanitizarManchete/handleFeedSetAdjustments (api/manage.js) — este
+// módulo só é chamado quando headline é um objeto real (nunca null); o
+// caso automático de sempre continua em buildMolduraHeadlineLayers(),
+// jamais aqui.
+async function buildFeedHeadlineLayer(title, h) {
+  if (h?.oculta) return [];
+  let base = String(h?.texto || title || "").replace(/\s+/g, " ").trim();
+  const parsed = parseHighlightMarks(base);
+  if (parsed) base = parsed.text;
+  const normalized = h?.maiusculas === false ? base : base.toUpperCase();
+  if (!normalized) return [];
+
+  const font = feedHeadlineFontFor(h?.fonte);
+  const factor = font.widthFactor;
+  const fontFile = feedHeadlineFontPath(font);
+  const moldura = h?.estilo === "moldura";
+  const boxWidthRef = h?.largura || (moldura ? Math.round(1080 * 0.88) : 780);
+  const boxWidth = px(boxWidthRef);
+  const fitWidth = moldura ? boxWidth - px(72) : boxWidth; // 72 = paddingX*2 da moldura
+
+  let selected = null;
+  if (h?.tamanho) {
+    const size = px(h.tamanho);
+    selected = { fontSize: size, lines: wrapHeadline(normalized, size, fitWidth, 8, factor) };
+  }
+  const maxFontSize = px(42);
+  const minFontSize = px(30);
+  for (let fontSize = maxFontSize; !selected && fontSize >= minFontSize; fontSize -= 2) {
+    const lines = wrapHeadline(normalized, fontSize, fitWidth, 4, factor);
+    const fits = lines.length <= 4 && lines.every(line => estimateTextWidth(line, fontSize, factor) <= fitWidth);
+    if (fits) { selected = { fontSize, lines }; break; }
+  }
+  if (!selected) {
+    selected = { fontSize: minFontSize, lines: wrapHeadline(normalized, minFontSize, fitWidth, 4, factor) };
+  }
+
+  // Cor por palavra: highlights do editor (múltiplas cores) tem
+  // prioridade; senão, *asteriscos* convertidos pra uma cor só; senão,
+  // destaque automático de 1 palavra de impacto (mesmo comportamento de
+  // sempre).
+  const allWords = normalized.split(/\s+/).filter(Boolean);
+  let colorByIndex = null;
+  if (h?.highlights?.length) {
+    colorByIndex = markHighlightColors(allWords, h.highlights);
+  } else if (parsed) {
+    colorByIndex = new Map();
+    parsed.marks.forEach((on, i) => { if (on) colorByIndex.set(i, h?.cor_destaque || HIGHLIGHT_COLOR); });
+  }
+  const highlightWord = colorByIndex ? null : chooseHighlightWord(normalized);
+  const highlightState = {
+    used: false,
+    colorByIndex,
+    index: 0,
+    color: h?.cor || (moldura ? "#000000" : "#ffffff"),
+    highlightColor: h?.cor_destaque || HIGHLIGHT_COLOR
+  };
+
+  const centerX = h?.x != null ? px(h.x) : W / 2;
+  if (moldura) {
+    const bgColor = h?.cor_fundo || MOLDURA_YELLOW;
+    const bottomY = h?.y != null ? px(h.y) : MOLDURA_BOX.bottomAnchor;
+    return buildFeedMolduraLayers(selected.lines, selected.fontSize, font, fontFile, boxWidth, bgColor, highlightWord, highlightState, centerX, bottomY);
+  }
+
+  const markup = selected.lines.map(line => renderHeadlineMarkup(line, highlightWord, highlightState)).join("\n");
+  const buffer = await sharp({
+    text: {
+      text: font.weighted ? `<span weight="800">${markup}</span>` : markup,
+      font: `${font.pangoFamily} ${selected.fontSize}`,
+      fontfile: fontFile,
+      align: "center", rgba: true, dpi: 72, wrap: "none"
+    }
+  }).png().toBuffer();
+  const { width: textW = boxWidth, height: textH = 0 } = await sharp(buffer).metadata();
+  if (textW > W || textH > H) {
+    // Texto maior que o quadro (tamanho exagerado): encolhe pra caber,
+    // mesma rede de segurança do Reel.
+    const fitted = await sharp(buffer).resize({ width: Math.min(textW, W), height: Math.min(textH, H), fit: "inside" }).png().toBuffer();
+    const meta = await sharp(fitted).metadata();
+    return [{ input: fitted, left: Math.max(0, Math.round((W - meta.width) / 2)), top: Math.max(0, Math.round((H - meta.height) / 2)) }];
+  }
+  const left = Math.max(0, Math.min(W - textW, Math.round(centerX - textW / 2)));
+  // Sem y explícito: mesma zona vertical da manchete automática (ancorada
+  // ao mesmo bottomAnchor relativo à foto, ver MOLDURA_BOX acima) —
+  // "mesma proporção", não um pixel absoluto do Reel (frames de tamanho
+  // diferente).
+  const top = h?.y != null
+    ? Math.max(0, Math.min(H - textH, px(h.y)))
+    : Math.max(PHOTO_TOP, MOLDURA_BOX.bottomAnchor - textH);
+  return [{ input: buffer, left, top }];
+}
+
+// 01/12/2026 — editor de posição/tamanho livre da foto (mesmo princípio
+// do rect:{x,y,w,h} de Reels — sanitizeLayout em
+// scripts/render-instagram-reel.mjs/_feedSanitizarLayout em
+// api/manage.js). Sem rect (null/undefined, inclusive templates antigos
+// salvos só com `crop`) = janela fixa de sempre
+// (PHOTO_LEFT/TOP/WIDTH/HEIGHT_FRAMED), zero mudança de comportamento.
+// Coordenadas chegam em referência 1080 (mesma unidade do editor/Reel) —
+// px() escala pro pixel real do Feed (1440x1800).
+function resolveFeedPhotoRect(rect) {
+  if (!rect) return { left: PHOTO_LEFT, top: PHOTO_TOP, width: PHOTO_WIDTH, height: PHOTO_HEIGHT_FRAMED };
+  return {
+    left: px(rect.x),
+    top: px(rect.y),
+    width: Math.max(2, px(rect.w)),
+    height: Math.max(2, px(rect.h))
+  };
+}
+
+// 01/12/2026 — o rect livre (zoom/posição extrema, igual ao dos Reels)
+// pode sair maior que o próprio quadro (ex.: Roberto aumenta a foto além
+// da moldura) — o sharp, diferente do overlay do ffmpeg usado nos Reels,
+// EXIGE que toda camada composta tenha largura/altura <= a do canvas,
+// mesmo com left/top negativo (testado de verdade, não suposição: offset
+// negativo sozinho é aceito, só o tamanho em si nunca pode exceder).
+// Recorta pro retângulo real visível, emulando o mesmo clipping que o
+// overlay de vídeo já faz sozinho — nunca lança erro, só desenha o que
+// de fato cabe no quadro.
+async function clipLayerToCanvas(buffer, left, top, canvasW, canvasH) {
+  const meta = await sharp(buffer).metadata();
+  const w = meta.width || 0;
+  const h = meta.height || 0;
+  if (w <= canvasW && h <= canvasH) return { input: buffer, left, top };
+  const visLeft = Math.max(0, left);
+  const visTop = Math.max(0, top);
+  const visRight = Math.min(canvasW, left + w);
+  const visBottom = Math.min(canvasH, top + h);
+  const srcX = Math.min(Math.max(0, w - 1), Math.max(0, Math.round(visLeft - left)));
+  const srcY = Math.min(Math.max(0, h - 1), Math.max(0, Math.round(visTop - top)));
+  const visW = Math.max(1, Math.min(w - srcX, Math.round(visRight - visLeft)));
+  const visH = Math.max(1, Math.min(h - srcY, Math.round(visBottom - visTop)));
+  const clipped = await sharp(buffer).extract({ left: srcX, top: srcY, width: visW, height: visH }).toBuffer();
+  return { input: clipped, left: Math.round(visLeft), top: Math.round(visTop) };
+}
+
 // DESATIVADA (30/11/2026) — substituída pelo fundo "moldura de quadro"
 // real (buildFrameBackground()) + sombra calibrada só atrás do header
 // (headerShadow, dentro de buildInstagramImageBuffer) do template novo.
@@ -544,7 +812,7 @@ async function downloadImage(url) {
   }
 }
 
-export async function buildInstagramImageBuffer(sourceUrl, { title, bold, tags, crop } = {}) {
+export async function buildInstagramImageBuffer(sourceUrl, { title, bold, tags, crop, layout, headline, bordaCor } = {}) {
   const source = await downloadImage(sourceUrl);
 
   if (bold) {
@@ -589,7 +857,13 @@ export async function buildInstagramImageBuffer(sourceUrl, { title, bold, tags, 
   // ocupa mais o quadro inteiro), header maior sobreposto na foto, sombra
   // leve só atrás do header (a foto não tem rodapé, então não precisa de
   // sombra na base), manchete na mesma posição relativa dos Reels.
-  const photo = await buildCroppedPhoto(source, PHOTO_WIDTH, PHOTO_HEIGHT_FRAMED, crop);
+  // 01/12/2026 — `layout.rect` (editor de posição/tamanho livre, paridade
+  // com o rect:{x,y,w,h} dos Reels) tem prioridade; `crop` solto continua
+  // funcionando pra templates antigos (salvos antes do editor completo
+  // existir) e pra o recorte dentro da janela quando não há reposição.
+  const frameRect = resolveFeedPhotoRect(layout?.rect);
+  const effectiveCrop = layout?.crop || crop || null;
+  const photo = await buildCroppedPhoto(source, frameRect.width, frameRect.height, effectiveCrop);
   // Recorta só o ÍCONE do asset (sem o wordmark gravado nele — ver bug
   // documentado acima) e escala pelo tamanho real do ícone, igual o Reel
   // (ver TOP_BRAND_ICON_TOP/HEIGHT acima).
@@ -623,10 +897,13 @@ export async function buildInstagramImageBuffer(sourceUrl, { title, bold, tags, 
   const wordmarkTop = topBrandTop + topBrandMeta.height + wordmarkGap;
   const badgeTop = wordmarkTop + (wordmarkMeta.height || 0) + px(50); // folga clara, "distante do logo" (Roberto)
 
+  // 01/12/2026 — sem `headline` (caso de sempre) continua indo pra
+  // buildMolduraHeadlineLayers() automática, intocada; headline
+  // customizado (editor, paridade com Reels) vai pro builder novo.
   const [frameBg, frameBorder, headlineLayers, badgeLayers] = await Promise.all([
     buildFrameBackground(),
-    buildFrameBorderLayer(),
-    buildMolduraHeadlineLayers(title),
+    buildFrameBorderLayer(bordaCor),
+    headline ? buildFeedHeadlineLayer(title, headline) : buildMolduraHeadlineLayers(title),
     buildCategoryBadgeLayers(tags, badgeTop)
   ]);
   // Sombra leve só atrás do header (foto sem rodapé — nada pra escurecer
@@ -644,10 +921,11 @@ export async function buildInstagramImageBuffer(sourceUrl, { title, bold, tags, 
       <rect width="${PHOTO_WIDTH}" height="${headerShadowH}" fill="url(#g)"/>
     </svg>`)).png().toBuffer();
 
+  const photoLayer = await clipLayerToCanvas(photo, frameRect.left, frameRect.top, W, H);
   return sharp({ create: { width: W, height: H, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 1 } } })
     .composite([
       { input: frameBg, left: 0, top: 0 },
-      { input: photo, left: PHOTO_LEFT, top: PHOTO_TOP },
+      photoLayer,
       { input: headerShadow, left: PHOTO_LEFT, top: PHOTO_TOP },
       { input: topBrand, top: topBrandTop, left: topBrandLeft },
       { input: wordmarkBuf, top: wordmarkTop, left: wordmarkLeft },
@@ -659,17 +937,25 @@ export async function buildInstagramImageBuffer(sourceUrl, { title, bold, tags, 
     .toBuffer();
 }
 
-export async function prepareInstagramImage({ sourceUrl, postId, supabase, title, bold, tags, crop }) {
+export async function prepareInstagramImage({ sourceUrl, postId, supabase, title, bold, tags, crop, layout, headline, bordaCor }) {
   if (!sourceUrl || !/^https?:\/\//i.test(sourceUrl)) throw new Error("instagram_source_image_invalid");
   if (!postId) throw new Error("instagram_post_id_missing");
 
-  const buffer = await buildInstagramImageBuffer(sourceUrl, { title, bold, tags, crop });
-  // inclui a categoria resolvida da flag e o recorte manual (se houver) no
-  // hash — se o post trocar de categoria, ou Roberto ajustar/resetar o
-  // recorte, depois de já ter gerado uma imagem, o cache não fica preso
-  // na versão antiga.
+  const buffer = await buildInstagramImageBuffer(sourceUrl, { title, bold, tags, crop, layout, headline, bordaCor });
+  // inclui a categoria resolvida da flag, o recorte/posição manual, a
+  // manchete customizada e a cor da borda (se houver) no hash — se o post
+  // trocar de categoria, ou Roberto ajustar/resetar qualquer um desses,
+  // depois de já ter gerado uma imagem, o cache não fica preso na versão
+  // antiga.
   const hash = crypto.createHash("sha1")
-    .update([HEADLINE_VERSION, bold ? "bold" : "normal", sourceUrl, title || "", resolveBadgeCategory(tags) || "", JSON.stringify(crop || null)].join("\n"))
+    .update([
+      HEADLINE_VERSION, bold ? "bold" : "normal", sourceUrl, title || "",
+      resolveBadgeCategory(tags) || "",
+      JSON.stringify(crop || null),
+      JSON.stringify(layout || null),
+      JSON.stringify(headline || null),
+      bordaCor || ""
+    ].join("\n"))
     .digest("hex")
     .slice(0, 10);
   const path = `${PREFIX}/${postId}-${hash}.jpg`;

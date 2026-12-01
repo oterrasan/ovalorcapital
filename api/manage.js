@@ -1867,48 +1867,41 @@ async function _publicarPostFeedAutomatico(post, account, opts) {
   return await _feedPublicarAgora(post, account, opts, templateAtual);
 }
 
-// 01/12/2026 — Roberto: "faço recorte, reseto o original, mudo a legenda,
-// faço o que eu quiser" — sanitização do recorte manual, mesmo vocabulário
-// de fração (0 a 0,6 por lado) já usado pelo editor de Reels. undefined =
-// campo não veio no corpo (chamador deve manter o que já tinha); null =
-// reset explícito pro automático; objeto tudo zero também vira "sem
-// recorte" (equivalente a automático, evita gravar {l:0,t:0,r:0,b:0} à
-// toa); objeto inválido/que cortaria a foto inteira = undefined (erro).
-function _feedSanitizarCrop(raw) {
-  if (raw === undefined) return undefined;
-  if (raw === null) return null;
-  if (typeof raw !== "object") return "invalido";
-  const num = (v) => {
-    const n = Number(v);
-    return Number.isFinite(n) ? Math.min(0.6, Math.max(0, n)) : 0;
-  };
-  const crop = { l: num(raw.l), t: num(raw.t), r: num(raw.r), b: num(raw.b) };
-  if (crop.l + crop.r >= 0.95 || crop.t + crop.b >= 0.95) return "invalido";
-  if (!crop.l && !crop.t && !crop.r && !crop.b) return null;
-  return crop;
-}
+// 01/12/2026 — Roberto: "EDITOR IDENTICO AO EDITOR DOS REELS... IGUAL EM
+// TODAS AS FUNCIONALIDADES" — o recorte-só (_feedSanitizarCrop, fração
+// 0-0,6 por lado, sem posição/tamanho) foi substituído pelo mesmo
+// `layout:{crop,rect}` dos Reels (ver _feedSanitizarLayout, logo depois de
+// _reelsSanitizarBordaCor acima) — contrato idêntico, não mais dois
+// formatos diferentes pros dois editores.
 
 // Renderiza a imagem real do Feed (mesma prepareInstagramImage que o
 // publish de verdade usa) + a legenda, e deixa pronto pra Roberto revisar
 // e aprovar no admin — nunca publica. Idempotente: se já está "ready"
-// esperando aprovação, não re-renderiza de novo a cada chamada. crop e
-// caption_override (se presentes em templateAtual) são sempre repassados
-// pro resultado — remontar sem tocar neles preserva o que já estava
-// ajustado; handleFeedAprovar/_publicarPostFeedAutomatico reusam
-// image_url/caption_preview gravados aqui ao pé da letra na hora de
+// esperando aprovação, não re-renderiza de novo a cada chamada. layout/
+// headline/borda_cor/caption_override (se presentes em templateAtual) são
+// sempre repassados pro resultado — remontar sem tocar neles preserva o
+// que já estava ajustado; handleFeedAprovar/_publicarPostFeedAutomatico
+// reusam image_url/caption_preview gravados aqui ao pé da letra na hora de
 // publicar, nunca regeneram — garante que o que foi aprovado é
 // exatamente, byte a byte, o que vai ao ar.
+// 01/12/2026 — `layout` substitui o antigo `crop` solto (ver
+// _feedSanitizarLayout em api/manage.js) — paridade de contrato com
+// reels_set_layout. Templates antigos salvos só com `crop` (antes do
+// editor completo existir) continuam funcionando: tratados como
+// `{crop, rect:null}`, nunca perdem o recorte já feito.
 async function _prepararFeedParaAprovacao(post, account, metricsAtual, templateAtual, logTag) {
   const username = String(account.username || "").replace(/^@/, "").toLowerCase();
   if (templateAtual?.status === "ready" && templateAtual?.version === FEED_TEMPLATE_VERSION) {
     return { ok: true, skipped: true, reason: "aguardando_aprovacao_no_admin", post_id: post.id, titulo: post.titulo };
   }
-  const crop = templateAtual?.crop || null;
+  const layout = templateAtual?.layout || (templateAtual?.crop ? { crop: templateAtual.crop, rect: null } : null);
+  const headline = templateAtual?.headline || null;
+  const bordaCor = templateAtual?.borda_cor || null;
   const captionOverride = String(templateAtual?.caption_override || "").trim() || null;
   const now = new Date().toISOString();
   try {
     const { prepareInstagramImage } = await _loadInstagramImage();
-    const instagramImage = await prepareInstagramImage({ sourceUrl: post.imagem, postId: post.id, supabase, title: post.titulo, tags: post.user_tags, crop });
+    const instagramImage = await prepareInstagramImage({ sourceUrl: post.imagem, postId: post.id, supabase, title: post.titulo, tags: post.user_tags, layout, headline, bordaCor });
     const caption = captionOverride || buildInstagramCaption(post);
     const novoTemplate = {
       version: FEED_TEMPLATE_VERSION,
@@ -1919,7 +1912,9 @@ async function _prepararFeedParaAprovacao(post, account, metricsAtual, templateA
       image_url: instagramImage.url,
       image_path: instagramImage.path,
       caption_preview: caption,
-      crop,
+      layout,
+      headline,
+      borda_cor: bordaCor,
       caption_override: captionOverride,
       prepared_at: now
     };
@@ -1931,7 +1926,7 @@ async function _prepararFeedParaAprovacao(post, account, metricsAtual, templateA
     const safeError = redactSecrets(e?.message || String(e));
     try {
       await supabase.from("posts").update({
-        metrics: { ...metricsAtual, instagram_feed_template: { version: FEED_TEMPLATE_VERSION, status: "error", aprovado: false, error: safeError, crop, caption_override: captionOverride, updated_at: now } },
+        metrics: { ...metricsAtual, instagram_feed_template: { version: FEED_TEMPLATE_VERSION, status: "error", aprovado: false, error: safeError, layout, headline, borda_cor: bordaCor, caption_override: captionOverride, updated_at: now } },
         updated_at: now
       }).eq("id", post.id);
     } catch (_) {}
@@ -2192,11 +2187,15 @@ async function handleFeedRemontar(req, res, body) {
   return res.status(200).json({ ok: true, metrics: fresh?.metrics || null });
 }
 
-// 01/12/2026 — Roberto: "faço recorte, reseto o original, mudo a legenda,
-// faço o que eu quiser" — editor de ajuste do Feed, mesmo princípio do
-// reels_set_layout: campo ausente no corpo = mantém o que já tinha; null
-// explícito = reseta pro automático. Sempre remonta na hora (síncrono,
-// sem fila) e devolve o metrics fresco pro admin já atualizar a prévia.
+// 01/12/2026 — Roberto: "EU QUERO ESSA BUCETA DE EDITOR IDENTICO AO EDITOR
+// DOS REELS... IGUAL EM TODAS AS FUNCIONALIDADES" — mesmo contrato exato
+// de handleReelsSetLayout (ver acima): campo ausente no corpo = mantém o
+// que já tinha; null explícito = reseta pro automático; objeto inválido =
+// 400. Único campo que o Reel não tem é caption_override (legenda do
+// Instagram não existe pra vídeo — Reels usa a legenda real do post, sem
+// override próprio). Sempre remonta na hora (síncrono, sem fila — Feed
+// não depende de runner externo como o Reel) e devolve o metrics fresco
+// pro admin já atualizar a prévia.
 async function handleFeedSetAdjustments(req, res, body) {
   if (!checkAdmin(req, body)) return res.status(401).json({ ok: false, error: "unauthorized" });
   const postId = String(body?.post_id || "").trim();
@@ -2210,11 +2209,22 @@ async function handleFeedSetAdjustments(req, res, body) {
   }
   const previous = metrics.instagram_feed_template || {};
 
-  let crop = previous.crop || null;
-  if (body?.crop !== undefined) {
-    const sanitized = _feedSanitizarCrop(body.crop);
-    if (sanitized === "invalido") return res.status(400).json({ ok: false, error: "recorte_invalido" });
-    crop = sanitized;
+  let layout = previous.layout || (previous.crop ? { crop: previous.crop, rect: null } : null);
+  if (body?.layout !== undefined) {
+    if (body.layout === null) layout = null;
+    else {
+      const sanitized = _feedSanitizarLayout(body.layout);
+      if (!sanitized) return res.status(400).json({ ok: false, error: "enquadramento_invalido" });
+      layout = sanitized;
+    }
+  }
+  let headline = previous.headline || null;
+  if (body?.headline !== undefined) {
+    headline = body.headline === null ? null : _feedSanitizarManchete(body.headline);
+  }
+  let bordaCor = previous.borda_cor || null;
+  if (body?.borda_cor !== undefined) {
+    bordaCor = _reelsSanitizarBordaCor(body.borda_cor);
   }
   let captionOverride = previous.caption_override || null;
   if (body?.caption_override !== undefined) {
@@ -2226,7 +2236,7 @@ async function handleFeedSetAdjustments(req, res, body) {
   const account = await _feedResolveAccount(post, settings);
   if (!account) return res.status(409).json({ ok: false, error: "nenhuma_conta_ativa_disponivel" });
 
-  const resultado = await _prepararFeedParaAprovacao(post, account, metrics, { ...previous, status: "pending", crop, caption_override: captionOverride }, "[ig-feed-ajustar]");
+  const resultado = await _prepararFeedParaAprovacao(post, account, metrics, { ...previous, status: "pending", layout, headline, borda_cor: bordaCor, caption_override: captionOverride }, "[ig-feed-ajustar]");
   if (!resultado.ok) return res.status(200).json({ ok: false, error: resultado.error || "falha_ao_montar" });
   const { data: fresh } = await supabase.from("posts").select("metrics").eq("id", postId).single();
   return res.status(200).json({ ok: true, metrics: fresh?.metrics || null });
@@ -3305,6 +3315,52 @@ function _reelsSanitizarManchete(raw) {
 // pra não confundir. null = usa a cor padrão (laranja) do render script.
 function _reelsSanitizarBordaCor(raw) {
   return /^#[0-9a-f]{6}$/i.test(String(raw || "")) ? String(raw).toLowerCase() : null;
+}
+
+// 01/12/2026 — Roberto: "EU QUERO ESSA BUCETA DE EDITOR IDENTICO AO EDITOR
+// DOS REELS... IGUAL EM TODAS AS FUNCIONALIDADES". Equivalentes 1:1 das
+// sanitizações acima pro Feed — mesmas regras de posicionamento/tamanho/
+// fonte/cor, só a referência de altura muda: o quadro de referência do
+// Feed é 1080x1350 (proporção 4:5 real de 1440x1800, ver SCALE/px() em
+// core/instagram_image.js), não 1080x1920 como o Reel. `_reelsSanitizarHighlights`/
+// `_reelsSanitizarBordaCor` são genéricos (sem nenhuma dependência de
+// dimensão de quadro) e reaproveitados diretamente, sem duplicar.
+function _feedSanitizarLayout(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const crop = raw.crop && typeof raw.crop === "object" ? raw.crop : {};
+  const rect = raw.rect && typeof raw.rect === "object" ? raw.rect : null;
+  if (!rect) return null;
+  const frac = (v) => { const n = Number(v); return Number.isFinite(n) ? Math.max(0, Math.min(0.9, Math.round(n * 10000) / 10000)) : 0; };
+  const c = { l: frac(crop.l), t: frac(crop.t), r: frac(crop.r), b: frac(crop.b) };
+  if (c.l + c.r > 0.95 || c.t + c.b > 0.95) return null;
+  const vals = [rect.x, rect.y, rect.w, rect.h].map(Number);
+  if (!vals.every(Number.isFinite)) return null;
+  const [x, y, w, h] = vals;
+  if (w < 40 || h < 40 || w > 4320 || h > 4320) return null;
+  if (x < -4320 || x > 1080 || y < -4320 || y > 1350) return null;
+  return { crop: c, rect: { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h) } };
+}
+const FEED_HEADLINE_FONTS = new Set(["inter", "anton", "oswald", "montserrat", "poppins"]);
+function _feedSanitizarManchete(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const num = (v, min, max) => { if (v == null || v === "") return null; const n = Number(v); return Number.isFinite(n) ? Math.max(min, Math.min(max, Math.round(n))) : null; };
+  const hex = (v, def) => /^#[0-9a-f]{6}$/i.test(String(v || "")) ? String(v).toLowerCase() : def;
+  const estilo = raw.estilo === "moldura" ? "moldura" : "texto";
+  return {
+    oculta: raw.oculta === true,
+    texto: typeof raw.texto === "string" ? raw.texto.replace(/\s+/g, " ").trim().slice(0, 240) : "",
+    maiusculas: raw.maiusculas !== false,
+    tamanho: num(raw.tamanho, 20, 120),
+    largura: num(raw.largura, 300, 1040),
+    x: num(raw.x, 0, 1080),
+    y: num(raw.y, 0, 1330),
+    cor: hex(raw.cor, estilo === "moldura" ? "#000000" : "#ffffff"),
+    cor_destaque: hex(raw.cor_destaque, "#f28c22"),
+    fonte: typeof raw.fonte === "string" && FEED_HEADLINE_FONTS.has(raw.fonte) ? raw.fonte : "inter",
+    estilo,
+    cor_fundo: hex(raw.cor_fundo, "#F7FA14"),
+    highlights: _reelsSanitizarHighlights(raw.highlights)
+  };
 }
 
 async function handleReelsSetLayout(req, res, body) {
