@@ -2709,6 +2709,10 @@ function Postagens() {
                   {editPost.imagem && <img src={editPost.imagem} alt="" style={{marginTop:8,width:'100%',height:160,objectFit:'cover',borderRadius:6,display:'block'}} onError={e=>e.target.style.display='none'}/>}
                 </div>
                 <div style={{background:'var(--surface-2,rgba(255,255,255,.03))',border:'1px solid var(--border)',borderRadius:8,padding:12,marginBottom:14}}>
+                  <div style={{fontSize:11,color:'var(--t2)',fontWeight:600,textTransform:'uppercase',letterSpacing:'.04em',marginBottom:8}}>📸 Feed do Instagram</div>
+                  <FeedPainelEdicao post={editPost} onMetrics={m=>setEditPost(p=>({...p, metrics:m}))}/>
+                </div>
+                <div style={{background:'var(--surface-2,rgba(255,255,255,.03))',border:'1px solid var(--border)',borderRadius:8,padding:12,marginBottom:14}}>
                   <div style={{fontSize:11,color:'var(--t2)',fontWeight:600,textTransform:'uppercase',letterSpacing:'.04em',marginBottom:8}}>🎬 Vídeo da matéria</div>
                   {editPost.video_url ? (
                     <div style={{marginBottom:10}}>
@@ -5880,7 +5884,7 @@ function FeedEnquadramentoEditor({ post, onDone }) {
       const r = await fetch('/api/manage', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-admin-password': ADMIN_PASS }, body: JSON.stringify({ action: 'feed_set_adjustments', post_id: post.id, ...extra }) });
       const d = await r.json();
       if (!d.ok) { alert('❌ ' + (d.error || 'falha ao montar')); return; }
-      onDone();
+      onDone(d.metrics);
     } catch (e) { alert('❌ Erro de conexão: ' + e.message); }
     finally { setSalvando(''); }
   };
@@ -5972,6 +5976,75 @@ function FeedEnquadramentoEditor({ post, onDone }) {
       <div style={{ marginTop: 10 }}>
         <button className="btn btn-primary btn-sm" disabled={!!salvando} onClick={salvar}>{salvando ? salvando : '💾 Salvar e remontar'}</button>
       </div>
+    </div>
+  );
+}
+// 01/12/2026 — Roberto: "EU QUERO IDENTICO AO QUE TENHO DOS REELS" — até aqui
+// o ajuste/aprovação do Feed só existia na tela dedicada Instagram → Fila do
+// Feed; a tela onde ele de fato trabalha o dia a dia (Postagens → Editar
+// Post) só tinha o bloco de vídeo/Reels (ReelMontagemPanel), zero menção ao
+// Feed — por isso parecia que "nada mudou": o Feed nunca aparecia onde ele
+// está olhando. Este painel espelha a Fila do Feed, mas embutido direto no
+// modal de edição, com a mesma prévia real (image_url) e o mesmo
+// FeedEnquadramentoEditor pra ajustar.
+function FeedPainelEdicao({ post, onMetrics }) {
+  const [busy, setBusy] = useState(false);
+  const [ajustando, setAjustando] = useState(false);
+  const m = metricsObj(post);
+  const t = m.instagram_feed_template || null;
+  const ig = m.instagram || null;
+  const jaPublicado = !!ig?.ig_id && !String(ig.ig_id).startsWith('processing:');
+
+  const chamar = async (action, extra) => {
+    setBusy(true);
+    try {
+      const r = await fetch('/api/manage', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-admin-password': ADMIN_PASS }, body: JSON.stringify({ action, post_id: post.id, ...(extra || {}) }) });
+      const d = await r.json();
+      if (!d.ok) { alert('❌ ' + (d.error || 'falha')); return; }
+      if (d.metrics && onMetrics) onMetrics(d.metrics);
+    } catch (e) { alert('❌ Erro de conexão: ' + e.message); }
+    finally { setBusy(false); }
+  };
+
+  if (jaPublicado) {
+    return <div style={{ fontSize: 12, color: '#4ade80' }}>📤 Já publicado no feed do Instagram @{ig.username || '?'}{ig.published_at ? ' · ' + fmt(ig.published_at) : ''}</div>;
+  }
+  if (!t || (t.status !== 'ready' && t.status !== 'error')) {
+    return (
+      <div>
+        <div style={{ fontSize: 12, color: 'var(--t3)', marginBottom: 8 }}>Ainda não tem prévia montada pro feed do Instagram.</div>
+        <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={() => chamar('feed_remontar')}>{busy ? 'Montando...' : '🖼️ Montar prévia do Feed'}</button>
+      </div>
+    );
+  }
+  if (t.status === 'error') {
+    return (
+      <div>
+        <div style={{ fontSize: 12, color: '#f87171', marginBottom: 8 }}>❌ Falha ao montar: {String(t.error || 'sem detalhe').slice(0, 220)}</div>
+        <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={() => chamar('feed_remontar')}>{busy ? 'Tentando...' : '🔄 Tentar de novo'}</button>
+      </div>
+    );
+  }
+  return (
+    <div>
+      <div style={{ display: 'grid', gridTemplateColumns: '90px minmax(0,1fr)', gap: 12, alignItems: 'start', marginBottom: 8 }}>
+        {t.image_url ? <img src={t.image_url} style={{ width: 90, height: 90, objectFit: 'cover', borderRadius: 6, background: '#000' }} /> : <div style={{ width: 90, height: 90, borderRadius: 6, background: 'var(--input)' }} />}
+        <div style={{ fontSize: 11, color: 'var(--t3)', whiteSpace: 'pre-wrap', maxHeight: 70, overflow: 'auto', lineHeight: 1.5 }}>{t.caption_preview}</div>
+      </div>
+      {t.aprovado ? (
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+          <span style={{ fontSize: 12, color: '#60a5fa' }}>✅ Aprovado — esperando a vez de publicar</span>
+          <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={() => chamar('feed_aprovar', { aprovado: false })}>Tirar da fila</button>
+        </div>
+      ) : (
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+          <button type="button" className="btn btn-success btn-sm" disabled={busy} onClick={() => chamar('feed_aprovar', { aprovado: true })}>✅ Aprovar</button>
+          <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={() => setAjustando(v => !v)}>{ajustando ? '✖️ Fechar' : '✂️ Ajustar'}</button>
+          <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={() => chamar('feed_remontar')}>🔄 Remontar</button>
+          <button type="button" className="btn btn-secondary btn-sm" style={{ color: 'var(--red)' }} disabled={busy} onClick={() => { if (confirm('Recusar esta matéria para o feed? Ela nunca mais entra na fila de aprovação.')) chamar('feed_rejeitar'); }}>🚫 Recusar</button>
+        </div>
+      )}
+      {ajustando && <FeedEnquadramentoEditor key={post.id + ':' + (t.prepared_at || '')} post={{ ...post, m }} onDone={(fresh) => { if (fresh && onMetrics) onMetrics(fresh); }} />}
     </div>
   );
 }
