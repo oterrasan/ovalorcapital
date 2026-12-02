@@ -4426,6 +4426,31 @@ const COLUNISTA_INSTAGRAM_HANDLE = {
   "aline-penedo-garcia": "alinepenedogarcia",
   "taisa-da-fonseca":    "taisadafonseca"
 };
+// 02/12/2026 — BUG REAL (print real de Roberto: coluna da Taísa da Fonseca
+// saiu publicada com o corpo inteiro num único bloco de texto corrido, sem
+// nenhum parágrafo real). wrapColunaConteudo() sempre recebeu o `conteudo`
+// cru e só envolveu cabeçalho/rodapé com <p> de verdade — o corpo em si
+// nunca passava por nenhuma normalização. Isso quebra sempre que alguém
+// (colunista via handleSubmitColunistaPost, ou Roberto via upload manual de
+// emergência em handleAdminColunistaPost) cola texto de um documento/
+// WhatsApp num textarea simples: o texto vem só com quebras de linha
+// (\n\n entre parágrafos), que HTML ignora visualmente — só <p>/<br>
+// quebram linha de verdade. Fix: normaliza o corpo ANTES de envolver — se
+// já tiver alguma tag de bloco real (<p>/<div>/<br>/<li>/<h1-6>), assume
+// que já veio formatado (ex: rewriteColuna(), a geração por IA, já devolve
+// HTML com <p>) e não mexe; senão, trata como texto puro e quebra em
+// parágrafos reais nas linhas em branco, preservando quebra simples dentro
+// do mesmo parágrafo como espaço.
+function normalizarParagrafosTextoPuro(texto) {
+  const t = String(texto || "").trim();
+  if (!t) return "";
+  if (/<(p|div|br|li|h[1-6])\b/i.test(t)) return t;
+  return t.split(/\n\s*\n+/)
+    .map(bloco => bloco.replace(/\n+/g, " ").replace(/\s+/g, " ").trim())
+    .filter(Boolean)
+    .map(bloco => `<p>${bloco}</p>`)
+    .join("");
+}
 function wrapColunaConteudo(conteudo, slug) {
   const label = COLUNISTA_LABEL[slug] || "COLUNA";
   const dataExtenso = new Date().toLocaleDateString("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "long", year: "numeric" });
@@ -4433,7 +4458,7 @@ function wrapColunaConteudo(conteudo, slug) {
   const linhaHandles = handle ? `<p>@${handle} · @ovalorcapital</p>` : `<p>@ovalorcapital</p>`;
   const cabecalho = `<p><strong>${label}</strong> · ${dataExtenso}</p>${linhaHandles}`;
   const rodape = `<p><em>A opinião dos colunistas não necessariamente reflete a opinião deste veículo — responsabilidade integral do colunista.</em></p>`;
-  return cabecalho + String(conteudo || "").trim() + rodape;
+  return cabecalho + normalizarParagrafosTextoPuro(conteudo) + rodape;
 }
 
 // 31/08/2026 — NOVO. "Editor de Colunas" (aba EditorColunas do admin) chamava
