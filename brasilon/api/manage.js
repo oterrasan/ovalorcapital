@@ -139,6 +139,14 @@ export default async function handler(req, res) {
     return handleStatus(req, res);
   }
 
+  // 02/12/2026 — ver comentário completo em cima de
+  // _comprimirBonIgPostedAntigas. Maintenance job, disparado por cron
+  // nativo da Vercel (GET) — nunca gerado por usuário/automação externa.
+  if (action === "comprimir_bon_ig_posted_antigo") {
+    if (req.query.pass !== PASS && req.body?.pass !== PASS) return res.status(403).json({ error: "acesso negado" });
+    return handleComprimirBonIgPostedAntigo(req, res);
+  }
+
   if (action === "instagram_status") {
     if (req.query.pass !== PASS) return res.status(403).json({ error: "acesso negado" });
     return handleInstagramStatus(req, res);
@@ -652,7 +660,12 @@ async function _usoNoOvc(origemPostId) {
 
 async function _igPostagemJaFeita(postId) {
   const { data } = await supabase.from("config").select("key").eq("key", `BON_IG_POSTED__${postId}`).limit(1);
-  return Boolean(data && data.length);
+  if (data && data.length) return true;
+  // 02/12/2026 — também consulta os arquivos mensais comprimidos (ver
+  // _comprimirBonIgPostedAntigas abaixo): um post cujo marcador foi
+  // arquivado 7+ dias atrás nunca pode parecer "nunca publicado" de novo.
+  const arquivadas = await _bonIgPostedArquivadas();
+  return arquivadas.has(String(postId));
 }
 
 async function _igClaim(postId) {
@@ -663,6 +676,168 @@ async function _igClaimConfirmar(postId, detalhe) {
 }
 async function _igClaimDesfazer(postId) {
   await supabase.from("config").delete().eq("key", `BON_IG_POSTED__${postId}`);
+}
+
+// 02/12/2026 — compressão periódica, sem perda de informação, das marcas
+// BON_IG_POSTED__* (anti-duplicata de publicação no Instagram do Brasil
+// ON). Pedido explícito de Roberto, após o incidente real de 01/12/2026
+// (Supabase Nano saturado — `config` chegou a 14.845 linhas): "Tem de
+// haver uma maneira de a cada periodo de X DIAS o sistema comprimir
+// isso... voce que é o responsável técnico". E, mid-turn, repetido como
+// prioridade absoluta: "nao posso perder informacoes, nem perder
+// materias publicadas no portal, isso é sua prioridade."
+//
+// Diferente do robô de TikTok/Instagram do OVC (api/run_portal.js, raiz
+// — comprime pra um array de IDs, porque o `value` lá é só um timestamp
+// sem significado próprio): aqui o `value` de BON_IG_POSTED__* é um
+// OBJETO JSON real e diagnóstico (ig_id, caption, first_comment_id,
+// self_like_success, published_at...) — compactar sem preservar esse
+// conteúdo seria perda real de informação, mesmo que nenhum código hoje
+// o releia (confirmado por grep em todo brasilon/: só a EXISTÊNCIA da
+// key é checada, em _igPostagemJaFeita). Por isso o arquivo mensal aqui
+// guarda um MAPA {postId: valorOriginalCompleto}, nunca um array raso.
+//
+// ❌ NUNCA comprime/apaga uma marca com value === "claiming" — é um lock
+//    TRANSIENTE (antes de publicar, ver _igClaim/_igClaimConfirmar/
+//    _igClaimDesfazer acima). Mesmo se antiga, pode ser um claim travado
+//    por falha real — decidir o que fazer com isso é um problema
+//    DIFERENTE (limpar lock travado), fora do escopo desta compressão;
+//    nunca tocar pra não arriscar interferir numa publicação em curso.
+// ❌ Idade usa config.updated_at (coluna real do banco), nunca tenta
+//    extrair data de dentro do `value` — ele pode ser "claiming" (sem
+//    data nenhuma) ou o objeto de resultado (tem published_at, mas de
+//    formato/semântica diferente do momento em que a MARCA foi escrita).
+// ❌ NUNCA .upsert(...,{onConflict:"key"}) no arquivo mensal — a coluna
+//    `key` de `config` não tem constraint unique real (bug já
+//    documentado dezenas de vezes neste projeto). Sempre
+//    select-then-update-or-insert, com confirmação real antes de apagar.
+const BON_IG_POSTED_PREFIXO = "BON_IG_POSTED__";
+const BON_IG_POSTED_ARQUIVO_PREFIXO = "BON_IG_POSTED_ARQUIVO__";
+const BON_COMPRESSAO_IDADE_MIN_MS = 7 * 24 * 3600 * 1000; // só comprime marca com 7+ dias
+
+async function _bonIgPostedArquivadas() {
+  const vistos = new Set();
+  try {
+    const { data } = await supabase.from("config").select("value").like("key", `${BON_IG_POSTED_ARQUIVO_PREFIXO}%`).limit(500);
+    (data || []).forEach(row => {
+      try {
+        const mapa = JSON.parse(row.value || "{}");
+        if (mapa && typeof mapa === "object" && !Array.isArray(mapa)) Object.keys(mapa).forEach(id => vistos.add(id));
+      } catch (_) {}
+    });
+  } catch (_) {}
+  return vistos;
+}
+
+async function _comprimirBonIgPostedAntigas() {
+  const agora = Date.now();
+  const limiteIso = new Date(agora - BON_COMPRESSAO_IDADE_MIN_MS).toISOString();
+
+  const todas = [];
+  const PAGE = 1000;
+  for (let from = 0; from < 2000000; from += PAGE) {
+    const { data, error } = await supabase
+      .from("config")
+      .select("key,value,updated_at")
+      .like("key", `${BON_IG_POSTED_PREFIXO}%`)
+      .not("key", "like", `${BON_IG_POSTED_ARQUIVO_PREFIXO}%`)
+      .range(from, from + PAGE - 1);
+    if (error) return { erro: error.message };
+    if (!data || !data.length) break;
+    todas.push(...data);
+    if (data.length < PAGE) break;
+  }
+
+  // Candidatas: 7+ dias E nunca "claiming" (lock transiente — nunca tocar).
+  const candidatas = todas.filter(r => r.value !== "claiming" && r.updated_at && r.updated_at <= limiteIso);
+  if (!candidatas.length) return { total: todas.length, candidatas: 0, comprimidas: 0, meses: [] };
+
+  const porMes = new Map();
+  for (const row of candidatas) {
+    const mes = String(row.updated_at).slice(0, 7); // "2026-11"
+    if (!porMes.has(mes)) porMes.set(mes, []);
+    porMes.get(mes).push(row);
+  }
+
+  const relatorioMeses = [];
+  const chavesParaApagar = [];
+  for (const [mes, itens] of porMes) {
+    const chaveArquivo = `${BON_IG_POSTED_ARQUIVO_PREFIXO}${mes}`;
+    const { data: existenteRows, error: errLer } = await supabase
+      .from("config").select("value").eq("key", chaveArquivo).limit(1);
+    if (errLer) { relatorioMeses.push({ mes, erro: errLer.message, comprimidos: 0 }); continue; }
+    const existente = existenteRows && existenteRows[0];
+
+    let mapaExistente = {};
+    let parseFalhou = false;
+    if (existente && existente.value) {
+      try {
+        const parsed = JSON.parse(existente.value);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) mapaExistente = parsed;
+        else parseFalhou = true;
+      } catch (_) { parseFalhou = true; }
+    }
+    if (parseFalhou) {
+      // Nunca arrisca sobrescrever um arquivo existente que não
+      // conseguimos interpretar — marcas individuais deste mês continuam
+      // intactas, nada se perde.
+      relatorioMeses.push({ mes, erro: "arquivo_existente_ilegivel_preservado", comprimidos: 0 });
+      continue;
+    }
+
+    const mapaNovo = { ...mapaExistente };
+    const idsNovos = [];
+    for (const row of itens) {
+      const postId = row.key.slice(BON_IG_POSTED_PREFIXO.length);
+      // Preserva o valor original fielmente — se já era JSON (sempre é,
+      // fora de "claiming", já filtrado acima), guarda o objeto completo.
+      let valorPreservado = row.value;
+      try { valorPreservado = JSON.parse(row.value); } catch (_) {}
+      mapaNovo[postId] = valorPreservado;
+      idsNovos.push(postId);
+    }
+    const valorFinal = JSON.stringify(mapaNovo);
+
+    let errEscrita;
+    if (existente) ({ error: errEscrita } = await supabase.from("config").update({ value: valorFinal }).eq("key", chaveArquivo));
+    else ({ error: errEscrita } = await supabase.from("config").insert({ key: chaveArquivo, value: valorFinal }));
+    if (errEscrita) { relatorioMeses.push({ mes, erro: errEscrita.message, comprimidos: 0 }); continue; }
+
+    // CONFIRMA de verdade (releitura real) que a escrita pegou e contém
+    // todos os IDs novos antes de apagar qualquer marca individual.
+    const { data: confirma } = await supabase.from("config").select("value").eq("key", chaveArquivo).limit(1);
+    let mapaConfirmado = {};
+    try { mapaConfirmado = JSON.parse((confirma && confirma[0] && confirma[0].value) || "{}"); } catch (_) {}
+    const todosConfirmados = idsNovos.every(id => Object.prototype.hasOwnProperty.call(mapaConfirmado, id));
+    if (!todosConfirmados) {
+      relatorioMeses.push({ mes, erro: "confirmacao_pos_escrita_falhou_nada_apagado", comprimidos: 0 });
+      continue; // marcas individuais deste mês continuam intactas, nada apagado
+    }
+
+    relatorioMeses.push({ mes, comprimidos: itens.length });
+    chavesParaApagar.push(...itens.map(r => r.key));
+  }
+
+  // Só agora apaga as marcas individuais já confirmadas arquivadas, em
+  // lotes pequenos (CHUNK=200 — bem abaixo do limite de URL já
+  // documentado neste projeto pra DELETE .in() com muitas chaves).
+  let apagadas = 0;
+  const CHUNK = 200;
+  for (let i = 0; i < chavesParaApagar.length; i += CHUNK) {
+    const chunk = chavesParaApagar.slice(i, i + CHUNK);
+    const { error } = await supabase.from("config").delete().in("key", chunk);
+    if (!error) apagadas += chunk.length;
+  }
+
+  return { total: todas.length, candidatas: candidatas.length, comprimidas: apagadas, meses: relatorioMeses };
+}
+
+async function handleComprimirBonIgPostedAntigo(req, res) {
+  const resultado = await _comprimirBonIgPostedAntigas();
+  try {
+    await supabase.from("logs").insert({ level: "info", message: `[compressao-bon-ig] ${resultado.comprimidas || 0} marcas comprimidas (de ${resultado.total || 0}).` });
+  } catch (_) {}
+  return res.status(200).json({ ok: !resultado.erro, ...resultado });
 }
 async function _igContarHojeAuto() {
   const dia = _igAutoDiaBRT();
