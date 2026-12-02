@@ -144,17 +144,14 @@ const SUPABASE_URL = 'https://yntwvfcxjardzafdqanj.supabase.co';
 const SUPABASE_ANON = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InludHd2ZmN4amFyZHphZmRxYW5qIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc4MDM1NTMwMywiZXhwIjoyMDk1OTMxMzAzfQ.BX1N_0wHoICwK5V8-96KXaMMbA8tQManVelxS1-pO40';
 const sb = supabase.createClient(SUPABASE_URL, SUPABASE_ANON);
 const ADMIN_PASS_HASH = 'f0a2470ce55e8c7a2774e60fde538043d626e0f32f02577ca9f1ce4331f8032b';
-// 07/09/2026 — vários pontos do admin (create_colunista, revisar_texto_ia,
-// e agora o publicar-Reel manual) já chamavam fetch('/api/manage', {headers:
-// {'x-admin-password': ADMIN_PASS}}) sem essa constante nunca ter sido
-// declarada — ReferenceError silencioso em runtime, achado ao construir a
-// automação de Reels. O admin já fica atrás do login por senha (verificada
-// contra ADMIN_PASS_HASH acima); depois de logado, expor este mesmo token
-// operacional (idêntico ao já hardcoded em dezenas de lugares do próprio
-// repo — api/manage.js, brasilon/*, os workflows do GitHub Actions) não
-// muda a postura de segurança real do projeto — é só o checkAdmin()
-// server-side de sempre.
-const ADMIN_PASS = 'ovc-admin-2026-secreto';
+// 02/12/2026 — ADMIN_PASS NUNCA MAIS hardcoded em texto puro aqui (vazava a
+// senha real pra qualquer visitante não-logado via "ver código-fonte", sem
+// precisar passar pelo login). Agora é uma variável de runtime: só existe no
+// navegador de quem já digitou a senha certa (ver Login/App mais abaixo),
+// nunca no HTML/JS estático entregue a todo mundo. Persiste em localStorage
+// (mesmo mecanismo que já guardava o boolean 'ovc_auth') pra sobreviver a
+// um F5 sem precisar relogar.
+let ADMIN_PASS = localStorage.getItem('ovc_auth') || '';
 const _sha256 = async m => { const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(m)); return Array.from(new Uint8Array(b)).map(x=>x.toString(16).padStart(2,'0')).join(''); };
 
 // 31/08/2026 — BUG CRÍTICO CORRIGIDO: o Supabase retorna created_at/published_at/
@@ -264,7 +261,7 @@ function Login({ onLogin }) {
   const [err, setErr] = useState('');
   const submit = async () => {
     const hash = await _sha256(pass + 'ovc_salt_2026');
-    if (hash === ADMIN_PASS_HASH) { onLogin(); }
+    if (hash === ADMIN_PASS_HASH) { onLogin(pass); }
     else setErr('Senha incorreta');
   };
   return (
@@ -3217,7 +3214,10 @@ function ContasInstagram() {
 // mostra status e permite forçar uma sincronização manual — a real
 // automação roda sozinha via cron do próprio projeto Brasil ON.
 const BON_API = "https://www.obrasilon.com.br/api/manage";
-const BON_PASS = "ovc-admin-2026-secreto";
+// Brasil ON usa o mesmo token admin do OVC — ver ADMIN_PASS (variável de
+// runtime, nunca hardcoded) no topo do arquivo. Os usos abaixo leem
+// ADMIN_PASS direto (nunca uma cópia local, que capturaria o valor vazio
+// de antes do login).
 
 function BrasilOnAdmin() {
   const [status, setStatus] = useState(null);
@@ -3239,9 +3239,9 @@ function BrasilOnAdmin() {
     setLoading(true);
     try {
       const [r, ir, rr] = await Promise.all([
-        fetch(`${BON_API}?action=status&pass=${BON_PASS}`),
-        fetch(`${BON_API}?action=instagram_status&pass=${BON_PASS}`),
-        fetch(`${BON_API}?action=reels_config&pass=${BON_PASS}`)
+        fetch(`${BON_API}?action=status&pass=${ADMIN_PASS}`),
+        fetch(`${BON_API}?action=instagram_status&pass=${ADMIN_PASS}`),
+        fetch(`${BON_API}?action=reels_config&pass=${ADMIN_PASS}`)
       ]);
       setStatus(await r.json());
       const ig = await ir.json();
@@ -3266,7 +3266,7 @@ function BrasilOnAdmin() {
   const sincronizar = async () => {
     setSyncing(true); setMsg("");
     try {
-      const r = await fetch(`${BON_API}?action=sync&pass=${BON_PASS}`, { method: "POST" });
+      const r = await fetch(`${BON_API}?action=sync&pass=${ADMIN_PASS}`, { method: "POST" });
       const d = await r.json();
       setMsg(d.ok ? `✅ ${d.sincronizados} post(s) novo(s) sincronizado(s) (de ${d.candidatos} candidatos analisados).` : `❌ ${d.error || "erro desconhecido"}`);
       load();
@@ -3290,7 +3290,7 @@ function BrasilOnAdmin() {
     try {
       const r = await fetch(`${BON_API}?action=instagram_publish`, {
         method: 'POST', headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({ pass: BON_PASS, post_id: postId })
+        body: JSON.stringify({ pass: ADMIN_PASS, post_id: postId })
       });
       const d = await r.json();
       setMsg(d.ok ? `✅ Publicado em @obrasilon (ig:${d.ig_id}).` : `❌ ${d.error || 'erro desconhecido'}`);
@@ -3305,7 +3305,7 @@ function BrasilOnAdmin() {
     try {
       const r = await fetch(`${BON_API}?action=instagram_account`, {
         method:'POST', headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({pass:BON_PASS,ig_user_id:igAccount.ig_user_id,token:igAccount.token})
+        body:JSON.stringify({pass:ADMIN_PASS,ig_user_id:igAccount.ig_user_id,token:igAccount.token})
       });
       const d = await r.json();
       if(!d.ok) throw new Error(d.error||'erro ao salvar conta');
@@ -3321,7 +3321,7 @@ function BrasilOnAdmin() {
     try {
       const r = await fetch(`${BON_API}?action=instagram_config`, {
         method:'POST', headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({pass:BON_PASS,...igConfig})
+        body:JSON.stringify({pass:ADMIN_PASS,...igConfig})
       });
       const d = await r.json();
       if(!d.ok) throw new Error(d.blockers?.join(', ')||d.error||'erro ao salvar configuração');
@@ -3346,7 +3346,7 @@ function BrasilOnAdmin() {
       const next = !igConfig.enabled;
       const r = await fetch(`${BON_API}?action=instagram_config`, {
         method:'POST', headers:{'Content-Type':'application/json'},
-        body: JSON.stringify({ pass: BON_PASS, enabled: next })
+        body: JSON.stringify({ pass: ADMIN_PASS, enabled: next })
       });
       const d = await r.json();
       if (!d.ok) throw new Error(d.blockers?.join(', ') || d.error || 'erro ao pausar/retomar');
@@ -3363,7 +3363,7 @@ function BrasilOnAdmin() {
     try {
       const r = await fetch(`${BON_API}?action=reels_config`, {
         method:'POST', headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({pass:BON_PASS,enabled:reelsEnabled})
+        body:JSON.stringify({pass:ADMIN_PASS,enabled:reelsEnabled})
       });
       const d = await r.json();
       if(!d.ok) throw new Error(d.error||'erro ao salvar configuração');
@@ -4867,7 +4867,7 @@ function EditorColunas() {
     try {
       const r = await fetch('/api/manage', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-admin-password': 'ovc-admin-2026-secreto' },
+        headers: { 'Content-Type': 'application/json', 'x-admin-password': ADMIN_PASS },
         body: JSON.stringify({ action: 'gerar_coluna', colunista_nome: colunista, tema, referencias, contexto })
       });
       const d = await r.json();
@@ -6642,7 +6642,7 @@ function ReescritaOVC({onVerPendentes, embutido}) {
 }
 
 function App() {
-  const [auth, setAuth] = useState(()=>localStorage.getItem('ovc_auth')==='1');
+  const [auth, setAuth] = useState(()=>!!localStorage.getItem('ovc_auth'));
   const [page, setPageRaw] = useState('dashboard');
   const [aba, setAba] = useState(null);
   const setPage = (id) => {
@@ -6665,7 +6665,7 @@ function App() {
     return ()=>clearInterval(t);
   },[auth]);
 
-  if (!auth) return <Login onLogin={()=>{localStorage.setItem('ovc_auth','1');setAuth(true);}}/>;
+  if (!auth) return <Login onLogin={(pass)=>{localStorage.setItem('ovc_auth',pass);ADMIN_PASS=pass;setAuth(true);}}/>;
 
   const itemAtual = MENU.flatMap(g=>g.itens).find(i=>i.id===page) || MENU[0].itens[0];
 

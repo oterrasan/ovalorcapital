@@ -2,10 +2,6 @@
   "version": 2,
   "outputDirectory": "public",
   "crons": [
-    {
-      "path": "/api/manage?action=refresh_token",
-      "schedule": "0 3 1 * *"
-    },
     { "path": "/api/run_portal?tipo=jovempan_politica&force=true&count=3&pass=ovc-admin-2026-secreto", "schedule": "2,22,42 9-19 * * *" },
     { "path": "/api/run_portal?tipo=futebol&force=true&count=2&pass=ovc-admin-2026-secreto", "schedule": "*/5 9-19 * * *" },
     { "path": "/api/run_portal?tipo=outros_esportes&force=true&count=2&pass=ovc-admin-2026-secreto", "schedule": "6,26,46 9-19 * * *" },

@@ -164,6 +164,19 @@ export default async function handler(req, res) {
     const body = req.body || {};
     const action = String(body.action || req.query.action || "");
 
+    // 02/12/2026 — BUG REAL encontrado ao remover o fallback de senha hardcoded
+    // do frontend: /api/auth/validate-token (rewrite pra ?action=validate-token)
+    // é chamado via fetch(..., {method:'POST'}) por estudio.js/inteligencia.js/
+    // admin/instagram.html — mas o único handler de "validate-token" só existia
+    // dentro do bloco `if (req.method === "GET")` acima, então uma requisição
+    // POST NUNCA batia nele (mesma classe de bug já documentada em 11/09/2026
+    // pro cron nativo da Vercel). Na prática, a validação real sempre falhava
+    // silenciosamente e todo login nessas 3 páginas já dependia só do fallback
+    // local com a senha hardcoded — exatamente o vazamento que este commit
+    // corrige. Handler real adicionado aqui, cobrindo body.token (o formato que
+    // os 3 front-ends mandam).
+    if (action === "validate-token") return res.status(200).json({ valid: String(body.token ?? req.query.token ?? "") === ADMIN_PASS });
+
     if (action === "create_colunista") return handleCreateColunista(req, res, body);
     if (action === "login_colunista") return handleLoginColunista(req, res, body);
     if (action === "update_colunista_photo") return handleUpdateColunistaPhoto(req, res, body);
