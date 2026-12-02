@@ -2569,9 +2569,27 @@ function Postagens() {
     try {
       if(!editPost.id){ alert('❌ ID do post não encontrado: ' + JSON.stringify(editPost.id)); return; }
       const novaCategoria = editPost.categoria||'';
+      // 02/12/2026 — ORDEM EXPLÍCITA DE ROBERTO: o padrão de coluna é
+      // "intocável", não importa a tela que grava o post. saveEdit() grava
+      // DIRETO no Supabase do navegador (nunca passa por nenhum handler do
+      // backend), então sem isso aqui, marcar a subcategoria de um
+      // colunista nesta tela nunca formatava nada — exatamente o bug que
+      // ele reportou ("inseri publicacao manual e coloquei como categoria
+      // colunista e ele nao formatou"). O backend decide se o slug é de um
+      // colunista reconhecido; se não for, devolve o conteúdo intocado.
+      let conteudoFinal = editPost.conteudo;
+      try {
+        const fmtResp = await fetch('/api/manage', {
+          method: 'POST',
+          headers: {'Content-Type':'application/json','x-admin-password':ADMIN_PASS},
+          body: JSON.stringify({action:'aplicar_padrao_coluna', conteudo: editPost.conteudo, subcategoria_slug: slugSub})
+        });
+        const fmtResult = await fmtResp.json();
+        if (fmtResult?.ok && typeof fmtResult.conteudo === 'string') conteudoFinal = fmtResult.conteudo;
+      } catch(_) { /* nunca bloquear o salvamento por isso */ }
       const payload = {
         titulo: editPost.titulo,
-        conteudo: editPost.conteudo,
+        conteudo: conteudoFinal,
         comentario_fixado: editPost.comentario_fixado,
         imagem: editPost.imagem||'',
         ig_account_id: editPost.ig_account_id||null,

@@ -209,6 +209,7 @@ export default async function handler(req, res) {
     if (action === "revisar_texto_ia") return handleRevisarTextoIA(req, res, body);
     if (action === "reels_gerar_materia") return handleReelsGerarMateria(req, res, body);
     if (action === "gerar_coluna") return handleGerarColuna(req, res, body);
+    if (action === "aplicar_padrao_coluna") return handleAplicarPadraoColuna(req, res, body);
     if (["aprovar", "rejeitar", "editar_aprovar", "aprovar_lote", "rejeitar_lote"].includes(action)) return handleApprovePortal(res, body);
     if (action === "track_view") return handleTrackView(res, body);
     if (action === "newsletter_subscribe") return handleNewsletterSubscribe(res, body);
@@ -578,7 +579,7 @@ async function _idsVideoOnly(ids) {
 
 async function handleApprovePortal(res, body) {
   const now = new Date().toISOString();
-  const { id, ids, action, titulo, conteudo, imagem, comentario_fixado, video_url } = body;
+  const { id, ids, action, titulo, conteudo, imagem, comentario_fixado, video_url, subcategoria_slug } = body;
 
   // DE-PARA Brasil ON (Roberto, 04/09/2026) — sempre que um post do OVC vira
   // "publicado" nas categorias brasil-on/política/futebol, espelha na hora em
@@ -608,7 +609,12 @@ async function handleApprovePortal(res, body) {
     if ((await _idsVideoOnly([id])).has(id)) {
       return res.status(409).json({ ok: false, error: "post marcado como video_only (fonte só vídeo) — não pode virar matéria, só o Reel." });
     }
-    const patch = { titulo, conteudo, imagem, comentario_fixado, video_url, status: "publicado", approved: true, published_at: now, updated_at: now };
+    // 02/12/2026 — defensivo: action hoje orfã no frontend, mas se algum
+    // chamador futuro passar subcategoria_slug ao editar uma coluna, o
+    // padrão oficial continua intocável aqui também (ver aplicarPadrao
+    // ColunaSeAplicavel — vira no-op se o slug não for de colunista).
+    const conteudoFinal = aplicarPadraoColunaSeAplicavel(conteudo, subcategoria_slug);
+    const patch = { titulo, conteudo: conteudoFinal, imagem, comentario_fixado, video_url, status: "publicado", approved: true, published_at: now, updated_at: now };
     const { data, error } = await supabase.from("posts").update(patch).eq("id", id).select(MIRROR_COLS).single();
     if (error) throw error;
     await mirrorPostToBrasilOn(data);
@@ -884,13 +890,30 @@ function buildInstagramCaption(post) {
   });
   const tags = Array.isArray(post.user_tags) ? post.user_tags : parseJsonMaybe(post.user_tags, []);
   const category = tags[0] || "";
-  const extracted = extractCaptionBodyAndHashtags(stripHtmlToText(post.conteudo));
+  // 02/12/2026 — Roberto, ordem explícita: "isso deve ir tambem para o
+  // instagram" — toda legenda de coluna leva o mesmo padrão oficial (COLUNA
+  // <Nome> / @handle / data no topo, aviso jurídico perto do fim). Detecção
+  // pelo mesmo ALLOWED_COLUNISTAS_SLUGS usado em todo o resto do sistema —
+  // nunca dois critérios diferentes pra "isso é coluna".
+  const slugColunista = String(post.subcategoria_slug || "").toLowerCase();
+  const souColuna = ALLOWED_COLUNISTAS_SLUGS.includes(slugColunista);
+  const corpoBruto = souColuna ? removerCabecalhoRodapeColunaAntigo(post.conteudo) : post.conteudo;
+  const extracted = extractCaptionBodyAndHashtags(stripHtmlToText(corpoBruto));
   const body = removeRepeatedHeadline(post.titulo, extracted.body);
   const location = detectPublicationLocation(post.titulo, body);
-  const signature = "Redação OVC — " + date;
   const hashtags = buildInstagramHashtags(post, extracted, category);
   // Pedido explícito de Roberto (25/08/2026): toda publicação termina com CTA + link real da matéria.
   const ctaBlock = "📲 Acesse o portal e confira a matéria na íntegra:\n" + buildArticleUrl(post);
+  if (souColuna) {
+    const nome = COLUNISTA_NOME_COMPLETO[slugColunista] || COLUNISTA_LABEL[slugColunista] || "Redação OVC";
+    const handle = COLUNISTA_INSTAGRAM_HANDLE[slugColunista];
+    // hook nunca é cortado por fitInstagramCaption() — propriedade certa pro
+    // cabeçalho oficial, que tem que aparecer sempre inteiro.
+    const hookColuna = `COLUNA ${nome}\n@${handle || "ovalorcapital"}\n${date}`;
+    const avisoJuridico = "A opinião dos colunistas não reflete necessariamente a opinião do portal O Valor Capital e do Grupo Terrasan.";
+    return fitInstagramCaption(body, avisoJuridico, hashtags, ctaBlock, location, hookColuna);
+  }
+  const signature = "Redação OVC — " + date;
   const hook = buildCaptionHook(post.titulo, category);
   return fitInstagramCaption(body, signature, hashtags, ctaBlock, location, hook);
 }
@@ -4398,11 +4421,27 @@ const COLUNA_PERSONAS = {
 // ══════════════════════════════════════════════════════════════════════
 // ESTRUTURA PADRÃO DE COLUNISTAS — 27/11/2026, REGRA INVIOLÁVEL (Roberto).
 // Toda coluna, sem exceção, publicada por qualquer caminho (manual/
-// emergência via admin_colunista_post, ou gerada por IA via gerar_coluna),
-// SEMPRE leva no início "COLUNA DO <NOME>" + data, seguido de
-// "@colunista · @ovalorcapital", e no fim o aviso jurídico de que a
-// opinião do colunista não reflete necessariamente a do veículo. Nunca
-// mais manual/opcional — é aplicado automaticamente em toda publicação.
+// emergência via admin_colunista_post, gerada por IA via gerar_coluna,
+// submissão do próprio colunista via submit_colunista_post, OU criação/
+// edição direta no admin via saveEdit()), SEMPRE leva "COLUNA <Nome
+// completo>" + @handle do colunista + data por extenso (cada um em linha
+// própria), e no fim o aviso jurídico de que a opinião do colunista não
+// reflete necessariamente a do veículo. Nunca mais manual/opcional — é
+// aplicado automaticamente em toda publicação, não importa a porta de
+// entrada.
+//
+// 02/12/2026 — Roberto, ordem explícita e repetida: "isso precisa ser
+// travado e padrao, nao importa a porta de entrada do conteudo, se for
+// colunista, precisa ter o padrao intocavel". wrapColunaConteudo() só
+// protege quem já passa por ela (os 3 chamadores de sempre); a falha real
+// reportada foi saveEdit() (public/admin/index.html), que grava direto no
+// Supabase do navegador sem nunca chamar nada daqui. Fix de verdade:
+// aplicarPadraoColunaSeAplicavel() — idempotente (sempre remove qualquer
+// cabeçalho/rodapé de coluna já presente, formato antigo OU novo, antes de
+// reaplicar), exposta via nova action `aplicar_padrao_coluna` (ver
+// handleAplicarPadraoColuna), chamada por saveEdit() antes de gravar, e
+// também protegendo editar_aprovar (hoje orfã no frontend, mas defendida do
+// mesmo jeito caso algum dia volte a ser usada).
 const COLUNISTA_LABEL = {
   "roberto-terrasan":       "COLUNA DO TERRASAN",
   "beta-ferreira":          "COLUNA DA BETA FERREIRA",
@@ -4413,6 +4452,20 @@ const COLUNISTA_LABEL = {
   "taisa-da-fonseca":       "COLUNA DA TAÍSA DA FONSECA",
   "prof-marcos-pizzolatto": "COLUNA DO PROF. MARCOS PIZZOLATTO",
   "coluna-ovc":             "COLUNA OVC"
+};
+// Nome completo (sem "COLUNA DO/DA"), usado no cabeçalho oficial atual
+// ("COLUNA <Nome>", formato pedido por Roberto em 02/12/2026) — mantido
+// alinhado por olho com COLUNISTA_LABEL acima.
+const COLUNISTA_NOME_COMPLETO = {
+  "roberto-terrasan":       "Roberto Terrasan",
+  "beta-ferreira":          "Beta Ferreira",
+  "adriana-ferreira":       "Adriana Ferreira",
+  "michele-froiz":          "Michele Froiz",
+  "flavio-breghiroli":      "Flávio Breghiroli",
+  "aline-penedo-garcia":    "Aline Penedo Garcia",
+  "taisa-da-fonseca":       "Taísa da Fonseca",
+  "prof-marcos-pizzolatto": "Prof. Marcos Pizzolatto",
+  "coluna-ovc":             "Redação OVC"
 };
 // Mesmos handles de core/instagram.js (COLUNISTA_INSTAGRAM) — duplicado
 // aqui de propósito, sem import cruzado, mesmo padrão já usado no projeto
@@ -4451,14 +4504,58 @@ function normalizarParagrafosTextoPuro(texto) {
     .map(bloco => `<p>${bloco}</p>`)
     .join("");
 }
+// Remove, de forma estrutural (nunca por string exata — sobrevive a
+// qualquer ajuste futuro de texto do cabeçalho/rodapé), qualquer cabeçalho/
+// rodapé de coluna já presente no conteúdo — formato antigo ("COLUNA DO X
+// · data" numa linha + "@handle · @ovalorcapital" noutra) OU o novo
+// ("COLUNA <Nome>" / "@handle" / "data", cada um em <p> próprio). Garante
+// que aplicarPadraoColunaSeAplicavel() seja idempotente: reeditar uma
+// coluna já formatada nunca duplica cabeçalho/rodapé.
+function removerCabecalhoRodapeColunaAntigo(conteudo) {
+  let t = String(conteudo || "").trim();
+  const headerBlockRe = /^<p[^>]*>([\s\S]*?)<\/p>\s*/i;
+  for (let i = 0; i < 4; i++) {
+    const m = t.match(headerBlockRe);
+    if (!m) break;
+    const inner = m[1].replace(/<[^>]+>/g, "").trim();
+    const pareceTitulo = /\bCOLUNA\b/i.test(inner);
+    const pareceLinhaDeHandle = /^@[\w.]+(\s*·\s*@[\w.]+)?$/.test(inner);
+    const pareceLinhaDeData = /^\d{1,2}\s+de\s+\p{L}+\s+de\s+\d{4}$/iu.test(inner);
+    if (!pareceTitulo && !pareceLinhaDeHandle && !pareceLinhaDeData) break;
+    t = t.slice(m[0].length);
+  }
+  const footerBlockRe = /<p[^>]*>(?:(?!<\/p>)[\s\S])*?opini[ãa]o dos colunistas(?:(?!<\/p>)[\s\S])*?<\/p>\s*$/i;
+  while (footerBlockRe.test(t)) t = t.replace(footerBlockRe, "").trimEnd();
+  return t.trim();
+}
 function wrapColunaConteudo(conteudo, slug) {
-  const label = COLUNISTA_LABEL[slug] || "COLUNA";
+  const nome = COLUNISTA_NOME_COMPLETO[slug] || COLUNISTA_LABEL[slug] || "Redação OVC";
   const dataExtenso = new Date().toLocaleDateString("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "long", year: "numeric" });
   const handle = COLUNISTA_INSTAGRAM_HANDLE[slug];
-  const linhaHandles = handle ? `<p>@${handle} · @ovalorcapital</p>` : `<p>@ovalorcapital</p>`;
-  const cabecalho = `<p><strong>${label}</strong> · ${dataExtenso}</p>${linhaHandles}`;
-  const rodape = `<p><em>A opinião dos colunistas não necessariamente reflete a opinião deste veículo — responsabilidade integral do colunista.</em></p>`;
+  const linhaHandle = `<p>@${handle || "ovalorcapital"}</p>`;
+  const cabecalho = `<p><strong>COLUNA ${nome}</strong></p>${linhaHandle}<p>${dataExtenso}</p>`;
+  const rodape = `<p><em>A opinião dos colunistas não reflete necessariamente a opinião do portal O Valor Capital e do Grupo Terrasan.</em></p>`;
   return cabecalho + normalizarParagrafosTextoPuro(conteudo) + rodape;
+}
+// Ponto único de enforcement, chamado em TODO caminho que grava
+// posts.conteudo de um post de colunista — "intocável", não importa a
+// porta de entrada (ver handleAplicarPadraoColuna, usado por saveEdit() no
+// admin). Slug fora de ALLOWED_COLUNISTAS_SLUGS = no-op (devolve o
+// conteúdo intocado — nunca força formato de coluna numa matéria comum).
+function aplicarPadraoColunaSeAplicavel(conteudo, subcategoriaSlug) {
+  const slug = String(subcategoriaSlug || "").toLowerCase();
+  if (!ALLOWED_COLUNISTAS_SLUGS.includes(slug)) return conteudo;
+  return wrapColunaConteudo(removerCabecalhoRodapeColunaAntigo(conteudo), slug);
+}
+// Action nova (02/12/2026) — saveEdit() no admin grava DIRETO no Supabase
+// do navegador, sem passar por nenhum handler daqui; esta é a ponte que dá
+// a ele (e a qualquer chamador futuro) o enforcement oficial antes de
+// salvar. Só transforma texto, nunca toca no banco; autenticada como
+// qualquer outra ação de escrita do admin.
+async function handleAplicarPadraoColuna(req, res, body) {
+  if (!checkAdmin(req, body)) return res.status(401).json({ ok: false, error: "unauthorized" });
+  const conteudo = String(body?.conteudo || "");
+  return res.status(200).json({ ok: true, conteudo: aplicarPadraoColunaSeAplicavel(conteudo, body?.subcategoria_slug) });
 }
 
 // 31/08/2026 — NOVO. "Editor de Colunas" (aba EditorColunas do admin) chamava
