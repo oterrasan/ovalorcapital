@@ -5,5 +5,25 @@ jobs:
   diag:
     runs-on: ubuntu-latest
     steps:
-      - name: Nada a fazer no momento
-        run: echo "placeholder inerte — usado só sob demanda para diagnosticos pontuais"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: pip yt-dlp
+        run: pip install --quiet --break-system-packages -U "yt-dlp[default,curl-cffi]" >/dev/null 2>&1 || true
+      - name: testar captura real tikwm + yt-dlp contra os links reais que falharam
+        run: |
+          LINKS=(
+            "https://www.tiktok.com/@sbtnews/video/7714416446511713554"
+            "https://www.tiktok.com/@g1/video/7714417209824660742"
+            "https://www.tiktok.com/@plenonews/video/7714397775785430292"
+          )
+          for L in "${LINKS[@]}"; do
+            echo "=== $L ==="
+            echo "--- tikwm ---"
+            curl -sS --max-time 20 "https://www.tikwm.com/api/?url=$(python3 -c "import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1]))" "$L")&hd=1" -H "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36" | head -c 500
+            echo ""
+            echo "--- yt-dlp -J (metadata) ---"
+            timeout 30 yt-dlp --impersonate chrome -j "$L" 2>&1 | head -c 800
+            echo ""
+            echo ""
+          done
