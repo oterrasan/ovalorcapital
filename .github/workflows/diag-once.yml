@@ -4,26 +4,85 @@ on:
 jobs:
   diag:
     runs-on: ubuntu-latest
+    env:
+      OVC_ADMIN_TOKEN: ${{ secrets.OVC_ADMIN_TOKEN }}
     steps:
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
-      - name: pip yt-dlp
-        run: pip install --quiet --break-system-packages -U "yt-dlp[default,curl-cffi]" >/dev/null 2>&1 || true
-      - name: testar captura real tikwm + yt-dlp contra os links reais que falharam
+      - name: corrige retroativamente o post 'A cor que traduz o desejo de equilibrio'
         run: |
-          LINKS=(
-            "https://www.tiktok.com/@sbtnews/video/7714416446511713554"
-            "https://www.tiktok.com/@g1/video/7714417209824660742"
-            "https://www.tiktok.com/@plenonews/video/7714397775785430292"
+          ID="90d6a3f2-2c7b-46d2-b07c-be7f6deeccaa"
+          curl -sS "https://www.ovalorcapital.com.br/api/portal-posts?id=$ID" -o /tmp/post.json
+          python3 << 'PYEOF'
+          import json, re
+
+          d = json.load(open('/tmp/post.json'))
+          c = d['conteudo']
+
+          m = re.match(r'^(<p><strong>.*?</strong>.*?</p><p>@.*?</p>|<p>@ovalorcapital</p>)(.*)(<p><em>A opinião dos colunistas.*?</em></p>)$', c, re.S)
+          if not m:
+              print('PADRAO NAO BATEU — abortando sem alterar nada')
+              raise SystemExit(1)
+
+          cabecalho, corpo_cru, rodape = m.group(1), m.group(2), m.group(3)
+          print('cabecalho:', cabecalho)
+          print('rodape:', rodape)
+          print('corpo_cru (len):', len(corpo_cru))
+
+          def normalizar(texto):
+              t = texto.strip()
+              if not t:
+                  return ''
+              if re.search(r'<(p|div|br|li|h[1-6])\b', t, re.I):
+                  return t
+              blocos = re.split(r'\n\s*\n+', t)
+              out = []
+              for b in blocos:
+                  b2 = re.sub(r'\n+', ' ', b)
+                  b2 = re.sub(r'\s+', ' ', b2).strip()
+                  if b2:
+                      out.append(f'<p>{b2}</p>')
+              return ''.join(out)
+
+          corpo_normalizado = normalizar(corpo_cru)
+          print('corpo_normalizado (qtd <p>):', corpo_normalizado.count('<p>'))
+          print('--- corpo normalizado completo ---')
+          print(corpo_normalizado)
+
+          novo_conteudo = cabecalho + corpo_normalizado + rodape
+
+          # Guarda de segurança: só grava se a reconstrução for seguramente
+          # equivalente ao original — nenhum texto perdido (só tags <p></p>
+          # adicionadas), começa/termina como esperado. Compara o texto plano
+          # tratando toda borda de tag de bloco (abertura E fechamento) como
+          # espaço, nos dois lados — assim uma quebra de parágrafo nova no
+          # limite entre blocos (cosmética, nunca perde palavra nenhuma) não
+          # derruba a guarda por divergência pontual de espaçamento.
+          def texto_para_comparar(html):
+              s = re.sub(r'</?(p|div|h[1-6]|li)[^>]*>', ' ', html, flags=re.I)
+              s = re.sub(r'<br\s*/?>', ' ', s, flags=re.I)
+              s = re.sub(r'<[^>]+>', '', s)
+              return re.sub(r'\s+', ' ', s).strip()
+
+          texto_plano_original = texto_para_comparar(c)
+          texto_plano_novo = texto_para_comparar(novo_conteudo)
+          ok = (
+              novo_conteudo.startswith('<p>') and novo_conteudo.endswith('</p>')
+              and texto_plano_novo == texto_plano_original
           )
-          for L in "${LINKS[@]}"; do
-            echo "=== $L ==="
-            echo "--- tikwm ---"
-            curl -sS --max-time 20 "https://www.tikwm.com/api/?url=$(python3 -c "import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1]))" "$L")&hd=1" -H "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36" | head -c 500
-            echo ""
-            echo "--- yt-dlp -J (metadata) ---"
-            timeout 30 yt-dlp --impersonate chrome -j "$L" 2>&1 | head -c 800
-            echo ""
-            echo ""
-          done
+          print('GUARDA_OK:', ok)
+          if not ok:
+              print('ABORTANDO — reconstrução não bateu com o texto original, nada foi salvo.')
+              raise SystemExit(1)
+
+          json.dump({'id': d['id'], 'conteudo': novo_conteudo}, open('/tmp/patch.json', 'w'))
+          PYEOF
+          echo "=== payload pronto ==="
+          cat /tmp/patch.json
+          python3 -c "
+          import json
+          p = json.load(open('/tmp/patch.json'))
+          body = {'action': 'editar_aprovar', 'id': p['id'], 'conteudo': p['conteudo'], 'token': '${OVC_ADMIN_TOKEN}'}
+          json.dump(body, open('/tmp/body.json', 'w'))
+          "
+          echo "=== resposta do PATCH ==="
+          curl -sS -X POST "https://www.ovalorcapital.com.br/api/manage" -H "Content-Type: application/json" --data @/tmp/body.json
+          echo ""
