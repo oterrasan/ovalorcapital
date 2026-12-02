@@ -11924,3 +11924,88 @@ live.js     manage.js    portal-posts.js  run_portal.js    sitemap.js
 1. **Confirmar com Roberto, com um Reel real**, que o recorte configurado no editor agora bate exatamente com o vídeo publicado — não testável deste sandbox.
 2. **Bug secundário identificado, não corrigido**: o branch horizontal/"contain" de `runFfmpeg()` (vídeo deitado) aplica os mesmos defaults de recorte do vertical quando não há layout manual, mesmo um comentário no código dizendo que vídeo horizontal deveria ir "sem cortar NADA". Baixa prioridade — Roberto ainda não reportou nenhum caso real de vídeo horizontal; só revisitar se ele mandar um exemplo.
 3. Demais pendências de sessões anteriores seguem válidas (conta de captura do Instagram, fila de vídeo, `/colunistas/` sem og:/twitter:).
+
+---
+
+### Sessão 02/12/2026 — COMPACTAÇÃO REAL DA TABELA `config` (OVC + Brasil ON, via WORK agent) + AUDITORIA COMPLETA "CADA VÍRGULA" + 🔴🔴🔴 CRISE DAS 3 CHAVES GEMINI MORTAS (service account suspensa) + FINALIZAÇÃO: cron morto removido + SENHA MESTRA DO ADMIN VAZADA EM 4 ARQUIVOS, CORRIGIDA
+
+#### 1) Compactação periódica da tabela `config` — construída, testada e delegada ao "ChatGPT-Work"
+
+Roberto opera, em paralelo a esta sessão, um agente separado que ele chama de **"ChatGPT-Work"** (ou "agente do GPT WORK") — com acesso real ao navegador dele já logado (Google, Supabase) — pra executar ações que este sandbox não alcança (rede bloqueada pra `obrasilon.com.br`/`brasilon.vercel.app`, ou ações que exigem login humano de verdade). Nesta sessão, construí e testei dois mecanismos de compactação (nunca apaga dado, só arquiva), e passei instruções completas (URLs exatas, passo a passo) pro Work executar.
+
+**Mecanismo 1 — robôs do OVC (`api/run_portal.js`)**: `TIKTOK_ROBO_TT__*`/`INSTAGRAM_ROBO_IG__*` são marcas de dedup insert-only, com valor semanticamente descartável (só um timestamp ISO) — comprimidas em linha de arquivo mensal, com confirmação de leitura antes de apagar as linhas individuais. Testado pelo Work via chamada HTTP direta: `{"ok":true,"tiktok":{"total":5346,"candidatas":4105,"comprimidas":4105,...},"instagram":{"total":0,...}}`.
+
+**Mecanismo 2 — `BON_IG_POSTED__*` do Brasil ON (`brasilon/api/manage.js`)**: diferente do robô do OVC, o valor aqui é um JSON de diagnóstico rico (ig_id, username, image_url etc.) que **nunca pode ser descartado** — preservado inteiro dentro de um mapa `{postId: valor}` por mês arquivado; e o valor transitório `"claiming"` (trava ativa de publicação) é sempre pulado, não importa a idade. 1ª tentativa do Work falhou com `Timed out after 10000ms waiting for CDP command Page.navigate` — diagnosticado como timeout de navegação de browser automatizado esperando um "page load" que uma resposta JSON de API nunca dispara (não erro do servidor — confirmado consultando o Supabase direto, zero compactação tinha ocorrido). Reinstruído a usar uma chamada HTTP direta (curl/fetch, não abrir no browser) com timeout de 60s+ — funcionou na 2ª tentativa: `{"ok":true,"total":2651,"candidatas":2442,"comprimidas":2442,"meses":[{"mes":"2026-09","comprimidos":773},{"mes":"2026-11","comprimidos":696},{"mes":"2026-10","comprimidos":973}]}`. Verificado depois direto no Supabase: 212 linhas individuais restantes + 3 linhas de arquivo mensal, cada uma com o JSON original intacto nas amostras conferidas.
+
+**Antes, já tinha sido aplicado** (autorizado por Roberto em mensagem anterior do mesmo dia, antes desta sessão): `ALTER TABLE config ADD CONSTRAINT config_key_unique UNIQUE (key);` — confirmado ativo e funcionando (testado com um insert duplicado de propósito, erro real `23505`).
+
+#### 2) 🚨 Auditoria completa do sistema — "leia agora, cada vírgula de todo o sistema"
+
+Roberto, verbatim: *"leia agora, cada virgula de todo o sistema, todo o banco, todas as bases, todas as automacoes, verifique cada regra, cada chave, cada processo, leia TUDO! preciso saber que o OVC está perfeito e intacto em 100%"*.
+
+**Achado crítico #1 — senha mestra do admin (`ovc-admin-2026-secreto`) exposta em texto puro, no client-side, em 4 arquivos**: `public/admin/index.html`, `public/admin/instagram.html`, `public/inteligencia/inteligencia.js`, `public/js/estudio.js` — qualquer visitante, sem precisar logar, conseguia ler a senha real via "ver código-fonte" do navegador. Corrigido ao final desta sessão, ver seção 4 abaixo.
+
+**Achado #2 — cron morto no `vercel.json`**: `{"path": "/api/manage?action=refresh_token", "schedule": "0 3 1 * *"}` — a ação `refresh_token` não existe mais em nenhum lugar de `api/`/`core/` (confirmado via grep, zero ocorrências). Inofensivo (nem autenticado), mas lixo. Removido nesta sessão.
+
+**Achado #3 — 8 chaves reais do Gemini vazadas no HISTÓRICO do git** (não no código atual): `git log --all -S"AIza"` (precisou primeiro `git fetch --unshallow`, o clone inicial era raso e um primeiro grep tinha dado "limpo" por engano) encontrou 8 chaves reais distintas, em 12 commits entre 22/04/2026 e 27/05/2026, em `core/ai_portal.js`, `api/editor_ia.js` e 2 workflows do GitHub Actions — todas já revertidas do código atual (commit `853e0cc1`), mas ainda visíveis pra quem olhar o histórico público do repositório. Todas confirmadas mortas. **Decisão de Roberto pendente** (reescrever histórico do git é invasivo — mexe em hash de commit, pode bagunçar PR/branch abertos — só faço com autorização explícita dele; não é urgente, já que estão mortas).
+
+#### 3) 🔴🔴🔴 CRISE REAL — as 3 chaves Gemini em produção, TODAS mortas (service account do Google suspensa)
+
+Testadas as 3 (`GEMINI_API_KEY`, `GEMINI_API_KEY_2`, `GEMINI_API_KEY_3`) direto contra `generativelanguage.googleapis.com` — as 3 devolveram `401 UNAUTHENTICATED: "The bound service account is deleted or disabled"`. Zero fallback de IA (Groq/OpenAI já removidos por decisão anterior do próprio Roberto) — zero geração automática de conteúdo possível enquanto isso durasse.
+
+Roberto pediu uma diretriz completa pro Work agent executar (URLs exatas do Google Cloud Console/AI Studio, passo a passo completo de gerar chave nova + inserir no sistema) — passada na íntegra. O Work conseguiu confirmar, pelo próprio painel do Google, a causa real (projeto "Politica" suspenso por atividade suspeita — hipótese levantada mas não fechada: pode ter relação com o vazamento histórico do achado #3 acima, se as chaves vazadas vierem do mesmo projeto), mas **falhou em gerar chaves novas** (bloqueado numa tela de verificação de idade do Google). Roberto questionou com força se eu tinha mandado os links certos — confirmado que sim, com o print dele mesmo como prova; o bloqueio era do lado do Google, fora do meu/seu controle.
+
+**Roberto decidiu fazer manualmente.** Criou 3 projetos Google Cloud novos, com 1 chave em cada. Processo real de cadastro no SQL Editor do Supabase, com idas e vindas (cada passo confirmado por mim com teste real contra a API do Google antes de prosseguir, nunca por suposição):
+1. 1ª chave → `GEMINI_API_KEY` → testada, viva (`HTTP 200`, resposta real "ok").
+2. 2ª chave → ele perguntou onde cadastrar a "outra que também criei" → identifiquei `GEMINI_API_KEY_2` (ainda com valor morto) → ele colou e testei, viva.
+3. 3ª chave → pediu de novo onde cadastrar ("criei um terceiro projeto e mais uma chave") → ele colou em `GEMINI_API_KEY_3`, mas **sem perceber reusou o mesmo valor que tinha acabado de colar em `_2`** — detectado por mim comparando hash SHA-256 das 3 linhas (nunca expondo o valor em si), confirmando duplicata exata.
+4. Tentativa de correção → ele recolou, mas **dessa vez duplicou com `GEMINI_API_KEY`** (a primeira) em vez da chave nova de verdade — detectado do mesmo jeito.
+5. Roberto, irritado ("ISSO ESTA ME IRRITANDO"), pediu um único bloco SQL pra recadastrar as 3 de uma vez, com instrução de abrir as 3 abas do AI Studio lado a lado antes de colar — rodou, e **as 3 finalmente ficaram distintas e vivas**, confirmado por hash (3 hashes diferentes) **e** por teste real contra a API do Google (3× `HTTP 200`, resposta "ok").
+
+**Estado final confirmado**: `GEMINI_API_KEY`, `GEMINI_API_KEY_2`, `GEMINI_API_KEY_3` — as 3 vivas, as 3 distintas, pipeline com capacidade real de voltar a gerar conteúdo. Reconfirmado também: `SISTEMA_LIGADO`, `AUTOMATION`, `IG_AUTOMATION_ENABLED`, `REELS_AUTOMATION_ENABLED`, `BON_IG_ENABLED` todos `on`; `config` compactada em 2.853 linhas (era 9.396+2.651 nos 2 bancos somados antes da compactação desta sessão); portal no ar, HTTP 200.
+
+#### 4) Finalização — removido o cron morto + corrigida a senha exposta (PR #1000, squash `538377c5`)
+
+Autorização de Roberto, verbatim: *"remova o que é lixo, faca o que tem de pendencia e que é seu e finalize com atualizacao inteira e completa de tudo oque foi feito no MD"*.
+
+- **`vercel.json`**: removido o cron `refresh_token` (commit isolado, Regra Zero-F).
+- **Senha mestra removida dos 4 arquivos client-side**:
+  - `public/admin/index.html`: `ADMIN_PASS` virou variável de runtime (`let`), só preenchida depois de um login real (hash contra `ADMIN_PASS_HASH`, que já existia), persistida em `localStorage['ovc_auth']` (antes guardava só um boolean `'1'`, agora guarda a própria senha digitada — sobrevive a um F5 sem relogar). `BON_PASS` (Brasil ON, mesma senha duplicada numa 2ª constante) unificado pra usar a mesma variável — 8 usos trocados via `sed`.
+  - `public/admin/instagram.html`: login 100% local (comparação direta com string em texto puro, sem round-trip nenhum) trocado pra validar de verdade via `/api/auth/validate-token`, sem fallback.
+  - `public/js/estudio.js` / `public/inteligencia/inteligencia.js`: já chamavam o endpoint real, mas tinham um "fallback de validação local com senha padrão" explícito no comentário do próprio código — removido.
+- **🔴 Bug real encontrado no processo, que por si só já explicava por que o fallback nunca tinha sido removido antes**: `api/manage.js` só tratava a action `"validate-token"` dentro do bloco `if (req.method === "GET")` — mas os 3 front-ends acima sempre chamam via `POST` (mesma classe de bug já documentada em 11/09/2026 pro cron nativo da Vercel, que também só dispara via GET). Na prática, a validação real **sempre falhava silenciosamente**, e todo login nessas páginas já dependia 100% do fallback vazado, nunca do servidor. Corrigido adicionando o handler real também no dispatcher de `POST`, lendo `body.token`.
+- `vercel.json` e os workflows do GitHub Actions continuam com a mesma senha nas URLs dos crons — são chamadas servidor-pra-servidor (a própria Vercel chamando sua API), nunca expostas a um visitante do site; fora do escopo deste vazamento.
+
+**Verificação real, de ponta a ponta, em produção (pós-deploy, não só leitura de código)**:
+```
+POST /api/auth/validate-token {token:"ovc-admin-2026-secreto"} → {"valid":true}
+POST /api/auth/validate-token {token:"senha-errada-123"}       → {"valid":false}
+grep "ovc-admin-2026-secreto" nas 4 páginas servidas            → 0 ocorrências nas 4
+```
+
+Verificações antes do push: `node --check` nos 3 `.js`/`.html` tocados, sintaxe JSX de `admin/index.html` validada via Babel real (`@babel/preset-react`, 530KB de código, "SINTAXE OK"), `vercel.json` validado como JSON (13 crons, era 14), `api/` confirmado com exatamente **10 arquivos** (Regra Zero-A intacta). CI do PR (`Vercel Preview Comments` + `Verificar arquivos críticos`) verde, PR mergeado por mim (squash), deploy de produção (`deploy.yml`) confirmado `conclusion:"success"`.
+
+#### Estado de `api/` — 10 ARQUIVOS ✅ (inalterado)
+
+```
+article.js  category.js  ig-handler.js  institutional.js  landing.js
+live.js     manage.js    portal-posts.js  run_portal.js    sitemap.js
+```
+
+### ✅ CONFIRMADO NESTA SESSÃO (02/12/2026)
+
+| Sistema | Status |
+|---|---|
+| **Compactação da `config` do OVC** (robôs TikTok/Instagram) — 5.346 marcas → 4.105 comprimidas, nenhuma perdida | ✅ FEITO via Work agent, verificado |
+| **Compactação da `config` do Brasil ON** (`BON_IG_POSTED`) — 2.651 marcas → 2.442 comprimidas (212 restantes + 3 arquivos mensais), JSON de diagnóstico preservado inteiro | ✅ FEITO via Work agent (2ª tentativa, chamada HTTP direta), verificado |
+| **`UNIQUE` constraint em `config.key`** — ativa, testada com insert duplicado real | ✅ CONFIRMADO |
+| **🔴 Crise das 3 chaves Gemini mortas (service account suspensa) — resolvida** | ✅ 3 chaves novas, 3 projetos Google Cloud novos, todas vivas e distintas, confirmado por hash + teste real contra a API |
+| **Cron morto `refresh_token` removido de `vercel.json`** | ✅ EM PRODUÇÃO (PR #1000) |
+| **Senha mestra do admin removida de 4 arquivos client-side** (vazava via "ver código-fonte") | ✅ EM PRODUÇÃO (PR #1000) — testado end-to-end em produção |
+| **Bug real corrigido**: `validate-token` nunca funcionava via POST (só existia no bloco GET) | ✅ EM PRODUÇÃO — confirmado com `{"valid":true}`/`{"valid":false}` reais |
+
+#### 🔧 Pendências para a próxima sessão
+
+1. **Decisão de Roberto pendente**: reescrever o histórico do git pra remover as 8 chaves Gemini antigas vazadas (acham-25/27 de maio) — invasivo, só com autorização explícita; não é urgente (já estão mortas).
+2. **Hipótese não confirmada**: será que o projeto "Politica" (suspenso) tem relação com o vazamento histórico? Não verificável sem acesso ao Google Cloud Console de Roberto — registrado só como hipótese, não fato.
+3. Demais pendências de sessões anteriores seguem válidas (conta de captura do Instagram, fila de vídeo, `/colunistas/` sem og:/twitter:, confirmação do recorte manual de Reels com vídeo real).
