@@ -6645,6 +6645,24 @@ function App() {
   const [auth, setAuth] = useState(()=>!!localStorage.getItem('ovc_auth'));
   const [page, setPageRaw] = useState('dashboard');
   const [aba, setAba] = useState(null);
+  // 02/12/2026 — BUG REAL: sessões já logadas ANTES da correção de 02/12/2026
+  // guardavam só um boolean ('1') em ovc_auth, não a senha real — depois do
+  // deploy, ADMIN_PASS carregava esse '1' em vez da senha, e toda chamada de
+  // API que manda ADMIN_PASS (ex: "Limpar falhas" na fila de captura) dava
+  // "unauthorized" pra sempre, sem nunca pedir login de novo. Valida o valor
+  // salvo contra o hash real assim que o app monta; se não bater, desloga e
+  // força um novo login, que grava a senha real de verdade.
+  useEffect(() => {
+    const saved = localStorage.getItem('ovc_auth') || '';
+    if (!saved) return;
+    _sha256(saved + 'ovc_salt_2026').then(hash => {
+      if (hash !== ADMIN_PASS_HASH) {
+        localStorage.removeItem('ovc_auth');
+        ADMIN_PASS = '';
+        setAuth(false);
+      }
+    });
+  }, []);
   const setPage = (id) => {
     const antiga = PAGINA_ANTIGA[id];
     if (antiga) { setPageRaw(antiga[0]); setAba(antiga[1]); }
