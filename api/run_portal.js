@@ -753,6 +753,10 @@ async function autoMetropolesTiktok(req, res, body) {
   const vistos = new Set();
   const { data: marcas } = await supabase.from("config").select("key").in("key", ids.map(id => TIKTOK_ROBO_MARCA + id));
   (marcas || []).forEach(m => vistos.add(m.key.slice(TIKTOK_ROBO_MARCA.length)));
+  // 02/12/2026 — também consulta os arquivos mensais (ver
+  // _comprimirMarcasRoboAntigas): ID comprimido 7+ dias atrás nunca pode
+  // parecer "novo" de novo.
+  (await _marcasArquivadasRobo(TIKTOK_ROBO_MARCA)).forEach(id => vistos.add(id));
   const { data: jaPosts } = await supabase.from("posts").select("metrics").or(ids.map(id => `metrics->>fonte_link_manual.ilike.*${id}*`).join(",")).limit(50);
   (jaPosts || []).forEach(p => { const l = String(p?.metrics?.fonte_link_manual || ""); ids.forEach(id => { if (l.includes(id)) vistos.add(id); }); });
   const { data: jobs } = await supabase.from("config").select("value").like("key", `${LINK_JOB_PREFIX}%`).limit(200);
@@ -807,6 +811,10 @@ async function autoInstagramRobo(req, res, body) {
   const vistos = new Set();
   const { data: marcas } = await supabase.from("config").select("key").in("key", ids.map(id => INSTAGRAM_ROBO_MARCA + id));
   (marcas || []).forEach(m => vistos.add(m.key.slice(INSTAGRAM_ROBO_MARCA.length)));
+  // 02/12/2026 — também consulta os arquivos mensais (ver
+  // _comprimirMarcasRoboAntigas): ID comprimido 7+ dias atrás nunca pode
+  // parecer "novo" de novo.
+  (await _marcasArquivadasRobo(INSTAGRAM_ROBO_MARCA)).forEach(id => vistos.add(id));
   const { data: jaPosts } = await supabase.from("posts").select("metrics").or(ids.map(id => `metrics->>fonte_link_manual.ilike.*${id}*`).join(",")).limit(50);
   (jaPosts || []).forEach(p => { const l = String(p?.metrics?.fonte_link_manual || ""); ids.forEach(id => { if (l.includes(id)) vistos.add(id); }); });
   const { data: jobs } = await supabase.from("config").select("value").like("key", `${LINK_JOB_PREFIX}%`).limit(200);
@@ -827,6 +835,180 @@ async function autoInstagramRobo(req, res, body) {
     await log("info", `[instagram-robo] @${user}: ${criados.length} vídeo(s) novo(s) enviados pra captura (categoria: ${categoria})`);
   }
   return res.status(200).json({ ok: true, generated: criados.length, user, listados: videos.length, recentes: recentes.length, criados });
+}
+
+// 02/12/2026 — compressão periódica, sem perda de informação, das marcas
+// de dedup dos robôs de TikTok/Instagram (TIKTOK_ROBO_TT__*/
+// INSTAGRAM_ROBO_IG__*). Pedido explícito de Roberto, após o incidente
+// real de 01/12/2026 (Supabase Nano saturado — a tabela `config` chegou a
+// 14.845 linhas, boa parte marcas permanentes acumulando 1 linha por
+// vídeo descoberto, pra sempre, sem nenhuma limpeza): "Tem de haver uma
+// maneira de a cada periodo de X DIAS o sistema comprimir isso... voce
+// que é o responsável técnico por garantir minhas necessidades." E,
+// repetido mid-turn no mesmo incidente, como prioridade absoluta: "nao
+// posso perder informacoes, nem perder materias publicadas no portal,
+// isso é sua prioridade."
+//
+// Por isso NUNCA deleta uma marca sem antes escrever (e CONFIRMAR, com
+// uma releitura real) o mesmo ID num arquivo mensal — e só comprime, não
+// deleta, quem já tem 7+ dias (margem de segurança enorme: a única janela
+// em que uma marca precisa mesmo ser consultada de novo é de até 3h,
+// TIKTOK_ROBO_IDADE_MAX_MS, porque só vídeo com <3h de idade entra no
+// filtro `recentes` dos dois robôs acima — depois disso o ID nunca mais
+// aparece numa lista pra ser comparado contra `vistos`). Confirmado por
+// leitura de código que o campo `value` (timestamp ISO) destas marcas
+// NUNCA é lido por nenhuma checagem de dedup — só a KEY importa
+// (`.select("key")` nos dois robôs) — logo comprimir sem preservar o
+// timestamp exato de cada ID não perde nenhuma funcionalidade real, só
+// a granularidade (que nunca foi usada).
+//
+// ❌ NUNCA trocar isto por um .upsert(...,{onConflict:"key"}) no arquivo
+//    mensal — a coluna `key` de `config` não tem constraint unique real
+//    (bug já documentado dezenas de vezes neste projeto). Sempre
+//    select-then-update-or-insert.
+const ROBO_ARQUIVO_SUFIXO = "_ARQUIVO__"; // TIKTOK_ROBO_TT__ -> TIKTOK_ROBO_TT_ARQUIVO__2026-12
+const ROBO_COMPRESSAO_IDADE_MIN_MS = 7 * 24 * 3600 * 1000; // só comprime marca com 7+ dias
+
+function _roboPrefixoArquivo(prefixoMarca) {
+  return prefixoMarca.replace(/__$/, ROBO_ARQUIVO_SUFIXO);
+}
+
+// Lida pelos dois robôs ANTES de decidir "já visto" — soma ao Set os IDs
+// já arquivados (compactados), além dos que ainda estão como marca
+// individual. Sem isto, comprimir uma marca abriria uma janela real de
+// recaptura — o que violaria a regra intocável de Roberto ("nao pode
+// capturar nada repetido").
+async function _marcasArquivadasRobo(prefixoMarca) {
+  const prefixoArquivo = _roboPrefixoArquivo(prefixoMarca);
+  const vistos = new Set();
+  try {
+    const { data } = await supabase.from("config").select("value").like("key", `${prefixoArquivo}%`).limit(500);
+    (data || []).forEach(row => {
+      try {
+        const arr = JSON.parse(row.value || "[]");
+        if (Array.isArray(arr)) arr.forEach(id => vistos.add(String(id)));
+      } catch (_) {}
+    });
+  } catch (_) {}
+  return vistos;
+}
+
+async function _comprimirMarcasRoboAntigas(prefixoMarca) {
+  const prefixoArquivo = _roboPrefixoArquivo(prefixoMarca);
+  const agora = Date.now();
+  const limite = agora - ROBO_COMPRESSAO_IDADE_MIN_MS;
+
+  // 1) Lê TODAS as marcas individuais deste robô, paginando — nunca
+  // confiar num único .select sem .range(), o PostgREST trunca em 1000
+  // silenciosamente sem isso (bug já documentado neste projeto).
+  const todas = [];
+  const PAGE = 1000;
+  for (let from = 0; from < 2000000; from += PAGE) {
+    const { data, error } = await supabase
+      .from("config")
+      .select("key,value")
+      .like("key", `${prefixoMarca}%`)
+      .not("key", "like", `${prefixoArquivo}%`)
+      .range(from, from + PAGE - 1);
+    if (error) return { prefixo: prefixoMarca, erro: error.message };
+    if (!data || !data.length) break;
+    todas.push(...data);
+    if (data.length < PAGE) break;
+  }
+
+  // 2) Separa só as "velhas o suficiente pra comprimir" — valor
+  // corrompido/ausente trata como "agora" (não comprime ainda, fica pra
+  // a próxima rodada automaticamente, nunca perde o ID por isso).
+  const candidatas = [];
+  for (const row of todas) {
+    const ts = Date.parse(row.value || "");
+    const quando = Number.isFinite(ts) ? ts : agora;
+    if (quando <= limite) candidatas.push({ key: row.key, id: row.key.slice(prefixoMarca.length), quando });
+  }
+  if (!candidatas.length) return { prefixo: prefixoMarca, total: todas.length, candidatas: 0, comprimidas: 0, meses: [] };
+
+  // 3) Agrupa por mês (YYYY-MM, UTC) pra virar 1 linha de arquivo por mês.
+  const porMes = new Map();
+  for (const c of candidatas) {
+    const mes = new Date(c.quando).toISOString().slice(0, 7);
+    if (!porMes.has(mes)) porMes.set(mes, []);
+    porMes.get(mes).push(c);
+  }
+
+  const relatorioMeses = [];
+  const chavesParaApagar = [];
+  for (const [mes, itens] of porMes) {
+    const chaveArquivo = `${prefixoArquivo}${mes}`;
+    const { data: existenteRows, error: errLer } = await supabase
+      .from("config").select("value").eq("key", chaveArquivo).limit(1);
+    if (errLer) { relatorioMeses.push({ mes, erro: errLer.message, comprimidos: 0 }); continue; }
+    const existente = existenteRows && existenteRows[0];
+
+    let idsExistentes = [];
+    let parseFalhou = false;
+    if (existente && existente.value) {
+      try {
+        const parsed = JSON.parse(existente.value);
+        if (Array.isArray(parsed)) idsExistentes = parsed;
+        else parseFalhou = true;
+      } catch (_) { parseFalhou = true; }
+    }
+    if (parseFalhou) {
+      // Nunca arrisca sobrescrever um arquivo existente que não conseguimos
+      // interpretar — melhor deixar este mês de fora da compressão agora
+      // (marcas individuais continuam intactas, nada se perde) do que
+      // arriscar substituir dado real por engano.
+      relatorioMeses.push({ mes, erro: "arquivo_existente_ilegivel_preservado", comprimidos: 0 });
+      continue;
+    }
+
+    const idsNovos = itens.map(i => i.id);
+    const idsFinal = Array.from(new Set([...idsExistentes, ...idsNovos]));
+    const valorFinal = JSON.stringify(idsFinal);
+
+    let errEscrita;
+    if (existente) ({ error: errEscrita } = await supabase.from("config").update({ value: valorFinal }).eq("key", chaveArquivo));
+    else ({ error: errEscrita } = await supabase.from("config").insert({ key: chaveArquivo, value: valorFinal }));
+    if (errEscrita) { relatorioMeses.push({ mes, erro: errEscrita.message, comprimidos: 0 }); continue; }
+
+    // 4) CONFIRMA de verdade (releitura real) que a escrita pegou e contém
+    // todos os IDs novos antes de apagar qualquer marca individual — a
+    // ordem escrever+confirmar→apagar nunca pode se inverter.
+    const { data: confirma } = await supabase.from("config").select("value").eq("key", chaveArquivo).limit(1);
+    let idsConfirmados = [];
+    try { idsConfirmados = JSON.parse((confirma && confirma[0] && confirma[0].value) || "[]"); } catch (_) {}
+    const todosConfirmados = idsNovos.every(id => idsConfirmados.includes(id));
+    if (!todosConfirmados) {
+      relatorioMeses.push({ mes, erro: "confirmacao_pos_escrita_falhou_nada_apagado", comprimidos: 0 });
+      continue; // marcas individuais deste mês continuam intactas, nada apagado
+    }
+
+    relatorioMeses.push({ mes, comprimidos: itens.length });
+    chavesParaApagar.push(...itens.map(i => i.key));
+  }
+
+  // 5) Só agora apaga as marcas individuais já confirmadas arquivadas, em
+  // lotes pequenos (CHUNK=200 — bem abaixo do limite de URL já documentado
+  // neste projeto pra DELETE .in() com muitas chaves).
+  let apagadas = 0;
+  const CHUNK = 200;
+  for (let i = 0; i < chavesParaApagar.length; i += CHUNK) {
+    const chunk = chavesParaApagar.slice(i, i + CHUNK);
+    const { error } = await supabase.from("config").delete().in("key", chunk);
+    if (!error) apagadas += chunk.length;
+  }
+
+  return { prefixo: prefixoMarca, total: todas.length, candidatas: candidatas.length, comprimidas: apagadas, meses: relatorioMeses };
+}
+
+async function handleComprimirRobosAntigo(req, res) {
+  const [tiktok, instagram] = await Promise.all([
+    _comprimirMarcasRoboAntigas(TIKTOK_ROBO_MARCA),
+    _comprimirMarcasRoboAntigas(INSTAGRAM_ROBO_MARCA)
+  ]);
+  const erro = [tiktok, instagram].some(r => r.erro || (r.meses || []).some(m => m.erro));
+  await log("info", `[compressao-robos] TikTok: ${tiktok.comprimidas || 0} marcas comprimidas (de ${tiktok.total || 0}). Instagram: ${instagram.comprimidas || 0} (de ${instagram.total || 0}).`);
+  return res.status(200).json({ ok: !erro, tiktok, instagram });
 }
 
 async function handleLinkJobFalhou(req, res, body) {
@@ -2461,6 +2643,15 @@ export default async function handler(req, res) {
   if (body.action === "link_captura_sessao") return handleLinkCapturaSessao(req, res, body);
   if (body.action === "metropoles_tiktok_registrar") return handleMetropolesTiktokRegistrar(req, res, body);
   if (body.action === "instagram_robo_registrar") return handleInstagramRoboRegistrar(req, res, body);
+  // 02/12/2026 — ver comentário completo em cima de
+  // _comprimirMarcasRoboAntigas. Só acessível via cron da Vercel
+  // (isCronTrigger já exige req.query.pass === CRON_TOKEN pra body.action
+  // chegar aqui vindo de GET) ou POST com o mesmo pass — maintenance job,
+  // nunca gerado por usuário/automação externa.
+  if (body.action === "comprimir_robos_antigo") {
+    if (String(req.query?.pass || body?.pass || "") !== CRON_TOKEN) return res.status(401).json({ ok: false, error: "unauthorized" });
+    return handleComprimirRobosAntigo(req, res);
+  }
   if (req.method !== "POST" && !isCronTrigger) return res.status(200).json({ status: "ready", message: "Funil editorial OVC ativo, aguardando POST controlado." });
   const override = body.override_pause === "OVC_TESTE_EDITORIAL";
   if (!(await automacaoAtiva())) return res.status(200).json({ status: "pipeline_pausado", message: "AUTOMATION=off. Nenhum conteudo foi gerado.", generated: 0 });
