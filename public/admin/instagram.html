@@ -75,12 +75,24 @@ header h1{font-size:22px;font-weight:700;color:#D4AF37}
   </div>
 </div>
 <script>
-const PASS='ovc-admin-2026-secreto';
+// 02/12/2026 — senha nunca mais hardcoded em texto puro aqui (vazava pra
+// qualquer visitante via "ver código-fonte"). Login valida de verdade contra
+// /api/auth/validate-token (mesmo endpoint já usado em estudio.js e
+// inteligencia.js), sem fallback local.
 let queuedIds=new Set();
-function doLogin(){const v=document.getElementById('pass-input').value;if(v===PASS){localStorage.setItem('ig_auth','1');document.getElementById('login-screen').style.display='none';document.getElementById('app').style.display='block';loadAll();}else{document.getElementById('login-err').textContent='Senha incorreta';}}
+async function doLogin(){
+  const v=document.getElementById('pass-input').value;
+  document.getElementById('login-err').textContent='Validando...';
+  try{
+    const r=await fetch('/api/auth/validate-token',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:v})});
+    const d=await r.json();
+    if(d.valid===true){localStorage.setItem('ig_auth',v);document.getElementById('login-screen').style.display='none';document.getElementById('app').style.display='block';loadAll();return;}
+  }catch(e){}
+  document.getElementById('login-err').textContent='Senha incorreta';
+}
 function logout(){localStorage.removeItem('ig_auth');location.reload();}
 document.getElementById('pass-input').addEventListener('keydown',e=>{if(e.key==='Enter')doLogin();});
-if(localStorage.getItem('ig_auth')==='1'){document.getElementById('login-screen').style.display='none';document.getElementById('app').style.display='block';loadAll();}
+if(localStorage.getItem('ig_auth')){document.getElementById('login-screen').style.display='none';document.getElementById('app').style.display='block';loadAll();}
 async function loadAll(){await Promise.all([loadQueue(),loadPosts()]);}
 async function loadQueue(){const el=document.getElementById('queue-list');try{const[rP,rD,rE]=await Promise.all([fetch('/api/ig-queue?status=pending').then(r=>r.json()),fetch('/api/ig-queue?status=done').then(r=>r.json()),fetch('/api/ig-queue?status=error').then(r=>r.json())]);const all=[...(rP.jobs||[]),...(rE.jobs||[]),...(rD.jobs||[]).slice(0,3)];queuedIds=new Set((rP.jobs||[]).map(j=>j.post_id));if(!all.length){el.innerHTML='<div class="queue-empty">Nenhuma publicação na fila.</div>';return;}el.innerHTML=all.map(j=>`<div class="queue-item"><img src="${j.imagem}" onerror="this.style.display='none'"/><div class="info"><h4>${j.titulo}</h4><small>${new Date(j.created_at).toLocaleString('pt-BR')}</small></div><span class="badge badge-${j.status}">${statusLabel(j.status)}</span>${j.status==='error'?`<button class="btn-retry" onclick="retry('${j.id}')">Tentar novamente</button>`:''}</div>`).join('');}catch(e){el.innerHTML='<div class="queue-empty" style="color:#ff5252">Erro: '+e.message+'</div>';}}
 async function loadPosts(){const el=document.getElementById('posts-grid');try{const r=await fetch('/api/portal-posts?limit=20');const d=await r.json();const posts=d.posts||[];if(!posts.length){el.innerHTML='<div class="loading">Nenhuma matéria encontrada.</div>';return;}el.innerHTML=posts.map(p=>{const inQ=queuedIds.has(p.id);return`<div class="post-card"><img src="${p.imagem}" onerror="this.src='/assets/vc-logo.png'"/><div class="body"><h4>${p.titulo}</h4><small>${new Date(p.data).toLocaleDateString('pt-BR')}</small></div><div class="actions"><span class="tag-cat">${p.categoria}</span><button class="btn-add" id="btn-${p.id}" onclick='addToQueue(${JSON.stringify(p).replace(/"/g,"&quot;")})' ${inQ?'disabled':''}>${inQ?'✓ Na fila':'+ Adicionar à fila'}</button></div></div>`;}).join('');}catch(e){el.innerHTML='<div class="loading" style="color:#ff5252">Erro: '+e.message+'</div>';}}
