@@ -4,6 +4,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import sharp from "sharp";
+import { art, canvaLayout, canvaTitle } from "./reel-canva.mjs";
 
 const WIDTH = 1080;
 const HEIGHT = 1920;
@@ -831,7 +832,16 @@ const HEADLINE_MOLDURA_BOTTOM_FRAC = 0.575;
 // assim que job.headline vira um objeto (mesmo só {oculta:true}), usa
 // exatamente o mesmo objeto, sem diferença de caminho nenhuma — é SEMPRE
 // buildHeadlineLayer(), só muda o headline default passado quando null.
-async function buildOverlay(job, outputPath) {
+async function buildOverlay(job, outputPath, model) {
+  if (model) {
+    const title = cleanText(job.title);
+    const layers = job.headline
+      ? await buildHeadlineLayer(title, job.headline)
+      : await canvaTitle(title, model, escapeXml);
+    await sharp(art(model.compact ? "brand-black.png" : "brand-white.png"))
+      .composite(layers || []).png().toFile(outputPath);
+    return;
+  }
   const customHeadline = job.headline && typeof job.headline === "object" ? job.headline : null;
   const defaultHeadline = {
     estilo: "moldura",
@@ -949,10 +959,14 @@ async function probeDimensions(inputPath) {
   try {
     const ffprobe = process.env.FFPROBE_PATH || "ffprobe";
     const probe = await runCapture(ffprobe, [
-      "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0", inputPath
+      "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,sample_aspect_ratio:stream_side_data=rotation", "-of", "json", inputPath
     ]);
-    const [width, height] = probe.stdout.toString("utf8").trim().split(",").map(Number);
-    if (Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0) return { width, height };
+    const stream = JSON.parse(probe.stdout.toString("utf8")).streams?.[0];
+    if (!stream?.width || !stream.height) return null;
+    const [num, den] = String(stream.sample_aspect_ratio || "").split(":").map(Number);
+    const width = stream.width * (num > 0 && den > 0 ? num / den : 1);
+    const rotated = stream.side_data_list?.some(side => Math.abs(side.rotation || 0) % 180 === 90);
+    return rotated ? { width: stream.height, height: width } : { width, height: stream.height };
   } catch (_) {
     // ignorado de propósito — fallback pro comportamento original (cover)
   }
@@ -1098,7 +1112,7 @@ async function buildFrameBackgroundPng() {
 // os sliders do editor já permitem cortar só um lado), sem nenhum corte
 // extra por cima. Só cai nos defaults de sempre (por orientação) quando
 // não existe layout manual válido.
-async function runFfmpeg(job, inputPath, overlayPath, outputPath, sourceDims) {
+async function runFfmpeg(job, inputPath, overlayPath, outputPath, sourceDims, model) {
   const manualTrim = sanitizeTrim(job.layout?.trim);
   // Com fim escolhido no editor, a detecção automática de encerramento
   // promocional não roda — vale exatamente o trecho que Roberto marcou.
@@ -1156,10 +1170,10 @@ async function runFfmpeg(job, inputPath, overlayPath, outputPath, sourceDims) {
   // "contain": sem cortar nada além do recorte de segurança/manual acima,
   // encaixado no topo do retângulo do vídeo, centralizado horizontalmente
   // (vídeo deitado — sem exemplo real ainda).
-  const videoFilter = horizontal
+  let videoFilter = horizontal
     ? `${cropFilter},scale=${VIDEO_WIDTH}:${VIDEO_HEIGHT}:force_original_aspect_ratio=decrease:flags=lanczos,${NITIDEZ},setsar=1,fps=30`
     : `${cropFilter},scale=${VIDEO_WIDTH}:${VIDEO_HEIGHT}:force_original_aspect_ratio=increase:flags=lanczos,crop=${VIDEO_WIDTH}:${VIDEO_HEIGHT},${NITIDEZ},setsar=1,fps=30`;
-  const videoOverlayXY = horizontal
+  let videoOverlayXY = horizontal
     ? `x=${VIDEO_LEFT}+(${VIDEO_WIDTH}-w)/2:y=${VIDEO_TOP}`
     : `x=${VIDEO_LEFT}:y=${VIDEO_TOP}`;
 
@@ -1167,9 +1181,19 @@ async function runFfmpeg(job, inputPath, overlayPath, outputPath, sourceDims) {
   // REEL_BORDA_COR_PADRAO acima). Sempre a mesma margem/espessura, por
   // cima de TUDO (vídeo + manchete + logo/rodapé) — é a última camada do
   // composite.
+  if (model) {
+    const rect = manualLayout?.rect || model;
+    const crop = manualLayout ? cropFilter + "," : "";
+    const scale = manualLayout || !model.compact
+      ? `scale=${rect.w}:${rect.h}:force_original_aspect_ratio=increase:flags=lanczos,crop=${rect.w}:${rect.h}`
+      : `scale=${rect.w}:${rect.h}:flags=lanczos`;
+    videoFilter = `${crop}${scale},${NITIDEZ},setsar=1,fps=30`;
+    videoOverlayXY = `x=${rect.x}:y=${rect.y}`;
+  }
   const bordaCor = sanitizeBordaCor(job.borda_cor);
   const bordaFilter = `drawbox=x=${REEL_BORDA_MARGEM}:y=${REEL_BORDA_MARGEM}:w=${WIDTH - 2 * REEL_BORDA_MARGEM}:h=${HEIGHT - 2 * REEL_BORDA_MARGEM}:color=${bordaCor}:t=${REEL_BORDA_ESPESSURA}:replace=1`;
-  const frameBgPath = await buildFrameBackgroundPng();
+  const frameBgPath = model ? art("frame.png") : await buildFrameBackgroundPng();
+  const finalBorder = model && !HEX_COLOR.test(job.borda_cor || "") ? "null" : bordaFilter;
   const args = [
     "-hide_banner", "-loglevel", "warning", "-y",
     ...(inicio > 0 ? ["-ss", inicio.toFixed(3)] : []),
@@ -1188,7 +1212,7 @@ async function runFfmpeg(job, inputPath, overlayPath, outputPath, sourceDims) {
     // teste isolado antes desta mudança (vídeo sumindo da composição final
     // sem erro nenhum) — mesmo cuidado agora com o 3º input (loop=1,
     // também infinito).
-    `[2:v]scale=${WIDTH}:${HEIGHT}[bg];[0:v]${videoFilter}[video];[bg][video]overlay=${videoOverlayXY}[base];[base][1:v]overlay=0:0:format=auto[comp];[comp]${bordaFilter}[out]`,
+    `[2:v]scale=${WIDTH}:${HEIGHT}[bg];[0:v]${videoFilter}[video];[bg][video]overlay=${videoOverlayXY}[base];[base][1:v]overlay=0:0:format=auto[comp];[comp]${finalBorder}[out]`,
     "-map", "[out]", "-map", "0:a?",
     ...(outputDuration ? ["-t", outputDuration.toFixed(3)] : []),
     "-c:v", "libx264", "-preset", "medium", "-crf", "16",
@@ -1326,10 +1350,11 @@ const overlayPath = overlayPathArg || `${outputPath}.overlay.png`;
 // runFfmpeg acima): sourceDims agora decide fitMode cover/contain, não é
 // mais só diagnóstico.
 const sourceDims = await probeDimensions(inputPath);
-await buildOverlay(job, overlayPath);
+const model = job.marca === "brasilon" ? null : canvaLayout(sourceDims);
+await buildOverlay(job, overlayPath, model);
 let endTrim = null;
 if (process.env.REEL_OVERLAY_ONLY !== "1") {
-  endTrim = await runFfmpeg(job, inputPath, overlayPath, outputPath, sourceDims);
+  endTrim = await runFfmpeg(job, inputPath, overlayPath, outputPath, sourceDims, model);
 }
 console.log(JSON.stringify({
   ok: true,
