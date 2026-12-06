@@ -210,6 +210,7 @@ export default async function handler(req, res) {
     if (action === "reels_gerar_materia") return handleReelsGerarMateria(req, res, body);
     if (action === "gerar_coluna") return handleGerarColuna(req, res, body);
     if (action === "aplicar_padrao_coluna") return handleAplicarPadraoColuna(req, res, body);
+    if (action === "editar_conteudo") return handleEditarConteudo(req, res, body);
     if (["aprovar", "rejeitar", "editar_aprovar", "aprovar_lote", "rejeitar_lote"].includes(action)) return handleApprovePortal(res, body);
     if (action === "track_view") return handleTrackView(res, body);
     if (action === "newsletter_subscribe") return handleNewsletterSubscribe(res, body);
@@ -4556,6 +4557,20 @@ async function handleAplicarPadraoColuna(req, res, body) {
   if (!checkAdmin(req, body)) return res.status(401).json({ ok: false, error: "unauthorized" });
   const conteudo = String(body?.conteudo || "");
   return res.status(200).json({ ok: true, conteudo: aplicarPadraoColunaSeAplicavel(conteudo, body?.subcategoria_slug) });
+}
+// 06/12/2026 — correção em lote dos posts pendentes de colunista: nenhuma
+// action existente atualiza só o `conteudo` sem também forçar status=
+// publicado (editar_aprovar sempre publica). Essa aqui nunca toca em
+// status/approved/published_at — só o texto, mantendo o post exatamente no
+// estágio em que já estava (pendente ou publicado). Reaproveitável pra
+// qualquer correção de conteúdo futura que não deva mudar o estágio do post.
+async function handleEditarConteudo(req, res, body) {
+  if (!checkAdmin(req, body)) return res.status(401).json({ ok: false, error: "unauthorized" });
+  const id = String(body?.id || "");
+  if (!id || typeof body?.conteudo !== "string") return res.status(400).json({ ok: false, error: "missing_params" });
+  const { error } = await supabase.from("posts").update({ conteudo: body.conteudo, updated_at: new Date().toISOString() }).eq("id", id);
+  if (error) return res.status(500).json({ ok: false, error: error.message });
+  return res.status(200).json({ ok: true, id });
 }
 
 // 31/08/2026 — NOVO. "Editor de Colunas" (aba EditorColunas do admin) chamava
