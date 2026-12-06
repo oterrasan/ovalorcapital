@@ -211,6 +211,7 @@ export default async function handler(req, res) {
     if (action === "gerar_coluna") return handleGerarColuna(req, res, body);
     if (action === "aplicar_padrao_coluna") return handleAplicarPadraoColuna(req, res, body);
     if (action === "editar_conteudo") return handleEditarConteudo(req, res, body);
+    if (action === "get_post") return handleGetPost(req, res, body);
     if (["aprovar", "rejeitar", "editar_aprovar", "aprovar_lote", "rejeitar_lote"].includes(action)) return handleApprovePortal(res, body);
     if (action === "track_view") return handleTrackView(res, body);
     if (action === "newsletter_subscribe") return handleNewsletterSubscribe(res, body);
@@ -4571,6 +4572,20 @@ async function handleEditarConteudo(req, res, body) {
   const { error } = await supabase.from("posts").update({ conteudo: body.conteudo, updated_at: new Date().toISOString() }).eq("id", id);
   if (error) return res.status(500).json({ ok: false, error: error.message });
   return res.status(200).json({ ok: true, id });
+}
+// 06/12/2026 — simétrica a handleEditarConteudo: ler 1 post por id, com
+// autenticação de admin (não precisa de sessão/token de colunista como
+// list_posts_colunista). Usada pra correções em lote fora do fluxo normal
+// de edição no admin (ex: corrigir conteúdo de posts pendentes achados por
+// diagnóstico, sem ter a senha de nenhum colunista em mãos).
+async function handleGetPost(req, res, body) {
+  if (!checkAdmin(req, body)) return res.status(401).json({ ok: false, error: "unauthorized" });
+  const id = String(body?.id || req.query?.id || "");
+  if (!id) return res.status(400).json({ ok: false, error: "missing_params" });
+  const { data, error } = await supabase.from("posts").select("id,titulo,conteudo,subcategoria_slug,status,imagem,comentario_fixado").eq("id", id).maybeSingle();
+  if (error) return res.status(500).json({ ok: false, error: error.message });
+  if (!data) return res.status(404).json({ ok: false, error: "not_found" });
+  return res.status(200).json({ ok: true, post: data });
 }
 
 // 31/08/2026 — NOVO. "Editor de Colunas" (aba EditorColunas do admin) chamava
