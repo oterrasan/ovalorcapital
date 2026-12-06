@@ -5,7 +5,7 @@ jobs:
   diag:
     runs-on: ubuntu-latest
     steps:
-      - name: Aplica padrão oficial de coluna nos posts pendentes
+      - name: Verifica resultado final dos 6 posts corrigidos
         env:
           SITE: https://www.ovalorcapital.com.br
           ADMIN_PASS: ovc-admin-2026-secreto
@@ -15,11 +15,6 @@ jobs:
 
           SITE = os.environ["SITE"]
           ADMIN_PASS = os.environ["ADMIN_PASS"]
-
-          # 6 posts pendentes da Taísa da Fonseca, identificados pelo
-          # diagnóstico de leitura (02/12/2026) — todos com
-          # subcategoria_slug=taisa-da-fonseca, status=pendente, nenhum no
-          # padrão oficial de coluna.
           IDS = [
               "19186d4a-e406-43b9-a23a-b82cc9132849",
               "6fb39d67-458b-43a7-b8ac-1ee252c25905",
@@ -40,45 +35,14 @@ jobs:
               with urllib.request.urlopen(req, timeout=30) as resp:
                   return json.loads(resp.read().decode("utf-8"))
 
-          corrigidos = 0
-          ja_ok = 0
-          erros = 0
           for pid in IDS:
               r = call_api("get_post", {"id": pid})
-              if not r.get("ok"):
-                  print("ERRO_GET:", pid, r)
-                  erros += 1
-                  continue
-              post = r["post"]
-              titulo = (post.get("titulo") or "")[:60]
-              slug = post.get("subcategoria_slug") or ""
-              conteudo = post.get("conteudo") or ""
-              status = post.get("status")
-
-              if status != "pendente":
-                  print("STATUS_INESPERADO (pulando, não é mais pendente):", pid, "-", titulo, "status=" + str(status))
-                  continue
-
-              r2 = call_api("aplicar_padrao_coluna", {"conteudo": conteudo, "subcategoria_slug": slug})
-              if not r2.get("ok"):
-                  print("ERRO_APLICAR:", pid, titulo, r2)
-                  erros += 1
-                  continue
-              novo = r2.get("conteudo", "")
-
-              if novo == conteudo:
-                  print("JA_NO_PADRAO:", pid, "-", titulo)
-                  ja_ok += 1
-                  continue
-
-              r3 = call_api("editar_conteudo", {"id": pid, "conteudo": novo})
-              if not r3.get("ok"):
-                  print("ERRO_PATCH:", pid, titulo, r3)
-                  erros += 1
-                  continue
-
-              print("CORRIGIDO:", pid, "-", titulo, "(antes=" + str(len(conteudo)) + " chars, depois=" + str(len(novo)) + " chars)")
-              corrigidos += 1
-
-          print("RESUMO: total=" + str(len(IDS)) + " corrigidos=" + str(corrigidos) + " ja_ok=" + str(ja_ok) + " erros=" + str(erros))
+              post = r.get("post", {})
+              c = post.get("conteudo") or ""
+              print("---")
+              print("ID:", pid)
+              print("STATUS:", post.get("status"))
+              print("COMECA_COM_COLUNA:", c.strip().upper().startswith("<P><STRONG>COLUNA"))
+              print("TEM_AVISO_JURIDICO_NOVO:", "o valor capital e do grupo terrasan" in c.lower())
+              print("PRIMEIROS_300:", c[:300].replace("\n", " "))
           PYEOF
