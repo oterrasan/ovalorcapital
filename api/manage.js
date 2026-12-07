@@ -232,9 +232,19 @@ async function handleVendorJs(req, res) {
   if (!upstream.ok) return res.status(502).send("vendor unavailable");
   let code = await upstream.text();
 
-  if (name === "supabase") {
-    code += `\n;(function(){\n  var NEW_URL=${JSON.stringify(SUPABASE_URL)};\n  var NEW_KEY=${JSON.stringify(SUPABASE_KEY)};\n  var OLD_REF=${JSON.stringify(OLD_REF)};\n  window.SUPABASE_ANON_KEY=NEW_KEY;\n  if(window.supabase&&window.supabase.createClient){\n    var original=window.supabase.createClient.bind(window.supabase);\n    window.supabase.createClient=function(url,key,options){\n      try{ if(String(url||'').indexOf(OLD_REF)>=0){ return original(NEW_URL, NEW_KEY, options); } }catch(e){}\n      return original(url||NEW_URL, key||NEW_KEY, options);\n    };\n  }\n})();`;
-  }
+  // 07/12/2026 — removido o bloco que, SEM NENHUMA autenticação, injetava a
+  // JWT real de service_role (SUPABASE_KEY) nesta resposta como
+  // window.SUPABASE_ANON_KEY toda vez que esta rota pública era chamada com
+  // ?name=supabase. Era o vazamento mais severo achado em toda a auditoria:
+  // GET /api/manage?action=vendor_js&name=supabase (rota sem auth por
+  // desenho, usada pra servir React/Babel ANTES do login) devolvia a
+  // credencial real de produção pra qualquer um, sem precisar nem ver
+  // código-fonte de página nenhuma. O único consumidor real desse shim era
+  // public/ovc-engine/app.js (ferramenta legada, já substituída por uma
+  // página de aviso "mudou pra /admin/" há tempo, nunca mais carregada por
+  // nenhum link do site) — deletado no mesmo commit. public/admin/index.html
+  // (o admin real) já passa a JWT direto pra createClient(), nunca dependeu
+  // deste shim.
 
   res.setHeader("Content-Type", "application/javascript; charset=utf-8");
   res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
