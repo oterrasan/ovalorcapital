@@ -141,8 +141,24 @@ tr:hover td{background:rgba(255,255,255,0.02)}
 const { useState, useEffect, useCallback, useRef } = React;
 
 const SUPABASE_URL = 'https://yntwvfcxjardzafdqanj.supabase.co';
-const SUPABASE_ANON = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InludHd2ZmN4amFyZHphZmRxYW5qIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc4MDM1NTMwMywiZXhwIjoyMDk1OTMxMzAzfQ.BX1N_0wHoICwK5V8-96KXaMMbA8tQManVelxS1-pO40';
-const sb = supabase.createClient(SUPABASE_URL, SUPABASE_ANON);
+// 07/12/2026 — a JWT de service_role NUNCA MAIS hardcoded em texto puro aqui
+// (acesso total ao banco, bypassa RLS — vazava pra qualquer visitante não-
+// logado via "ver código-fonte", sem precisar passar pelo login nem digitar
+// senha nenhuma). `sb` (e SB_KEY, usada por quem ainda faz fetch() direto
+// contra a REST API, ver Galeria()) só existem depois de um login real:
+// ensureSbClient() busca a chave de verdade em /api/manage?action=
+// get_admin_key, autenticado pelo mesmo token/senha que já protege toda
+// ação do admin — nunca no HTML/JS estático entregue a todo mundo.
+let sb = null;
+let SB_KEY = null;
+async function ensureSbClient(token) {
+  const r = await fetch('/api/manage?action=get_admin_key&token=' + encodeURIComponent(token));
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok || !d.ok || !d.key) throw new Error('unauthorized');
+  SB_KEY = d.key;
+  sb = supabase.createClient(SUPABASE_URL, SB_KEY);
+  return true;
+}
 const ADMIN_PASS_HASH = 'f0a2470ce55e8c7a2774e60fde538043d626e0f32f02577ca9f1ce4331f8032b';
 // 02/12/2026 — ADMIN_PASS NUNCA MAIS hardcoded em texto puro aqui (vazava a
 // senha real pra qualquer visitante não-logado via "ver código-fonte", sem
@@ -4386,7 +4402,11 @@ function Alertas() {
 // ── GALERIA ──
 function Galeria(){
   const SUPA_URL='https://yntwvfcxjardzafdqanj.supabase.co';
-  const SUPA_KEY='eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InludHd2ZmN4amFyZHphZmRxYW5qIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc4MDM1NTMwMywiZXhwIjoyMDk1OTMxMzAzfQ.BX1N_0wHoICwK5V8-96KXaMMbA8tQManVelxS1-pO40';
+  // 07/12/2026 — 2ª cópia hardcoded da JWT real, removida. Usa a mesma chave
+  // dinâmica já buscada em ensureSbClient() (SB_KEY, módulo-escopo) assim que
+  // alguém loga de verdade — nunca mais no HTML/JS estático entregue a todo
+  // mundo.
+  const SUPA_KEY=SB_KEY;
   const [imgs,setImgs]=React.useState([]);
   const [loading,setLoading]=React.useState(true);
   const [syncing,setSyncing]=React.useState(false);
@@ -6660,7 +6680,15 @@ function ReescritaOVC({onVerPendentes, embutido}) {
 }
 
 function App() {
-  const [auth, setAuth] = useState(()=>!!localStorage.getItem('ovc_auth'));
+  // 07/12/2026 — 3 estados, não mais 2: null = "ainda checando a sessão
+  // salva" (nunca mostra nada que dependa de `sb` nesse meio-tempo), true =
+  // logado DE VERDADE com `sb` já funcionando, false = mostra o login. Antes
+  // disto, auth virava `true` de forma SÍNCRONA só por existir algo salvo em
+  // localStorage, e `sb` já era um client pronto desde o carregamento da
+  // página (chave hardcoded) — agora `sb` só existe depois de
+  // ensureSbClient() buscar a chave real do servidor, então auth não pode
+  // mais virar true antes disso terminar.
+  const [auth, setAuth] = useState(null);
   const [page, setPageRaw] = useState('dashboard');
   const [aba, setAba] = useState(null);
   // 02/12/2026 — BUG REAL: sessões já logadas ANTES da correção de 02/12/2026
@@ -6670,11 +6698,23 @@ function App() {
   // "unauthorized" pra sempre, sem nunca pedir login de novo. Valida o valor
   // salvo contra o hash real assim que o app monta; se não bater, desloga e
   // força um novo login, que grava a senha real de verdade.
+  // 07/12/2026 — também busca a chave real do Supabase (ensureSbClient) antes
+  // de liberar o app pra sessão salva — sem isso, `sb` continuaria null e
+  // toda tela quebraria silenciosamente.
   useEffect(() => {
     const saved = localStorage.getItem('ovc_auth') || '';
-    if (!saved) return;
-    _sha256(saved + 'ovc_salt_2026').then(hash => {
+    if (!saved) { setAuth(false); return; }
+    _sha256(saved + 'ovc_salt_2026').then(async hash => {
       if (hash !== ADMIN_PASS_HASH) {
+        localStorage.removeItem('ovc_auth');
+        ADMIN_PASS = '';
+        setAuth(false);
+        return;
+      }
+      try {
+        await ensureSbClient(saved);
+        setAuth(true);
+      } catch (_) {
         localStorage.removeItem('ovc_auth');
         ADMIN_PASS = '';
         setAuth(false);
@@ -6701,7 +6741,17 @@ function App() {
     return ()=>clearInterval(t);
   },[auth]);
 
-  if (!auth) return <Login onLogin={(pass)=>{localStorage.setItem('ovc_auth',pass);ADMIN_PASS=pass;setAuth(true);}}/>;
+  if (auth === null) return <div style={{display:'flex',alignItems:'center',justifyContent:'center',height:'100vh',color:'#94a3b8',fontSize:14}}>Carregando…</div>;
+  if (!auth) return <Login onLogin={async (pass)=>{
+    try {
+      await ensureSbClient(pass);
+      localStorage.setItem('ovc_auth',pass);
+      ADMIN_PASS=pass;
+      setAuth(true);
+    } catch (_) {
+      setAuth(false);
+    }
+  }}/>;
 
   const itemAtual = MENU.flatMap(g=>g.itens).find(i=>i.id===page) || MENU[0].itens[0];
 
@@ -6728,7 +6778,7 @@ function App() {
         </nav>
         <div className="sidebar-footer">
           <div className="ver">Admin OVC v3.1 · 2026</div>
-          <button className="logout-btn" onClick={()=>{localStorage.removeItem('ovc_auth');setAuth(false);}}>↩ Sair</button>
+          <button className="logout-btn" onClick={()=>{localStorage.removeItem('ovc_auth');sb=null;SB_KEY=null;setAuth(false);}}>↩ Sair</button>
         </div>
       </div>
       <div className="main">

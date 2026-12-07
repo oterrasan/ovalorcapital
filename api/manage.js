@@ -119,6 +119,19 @@ export default async function handler(req, res) {
       const action = String(req.query.action || "");
       if (action === "vendor_js") return handleVendorJs(req, res);
       if (action === "validate-token") return res.status(200).json({ valid: String(req.query.token || "") === ADMIN_PASS });
+      // 07/12/2026 — Task #8 (auditoria): a JWT real de service_role estava
+      // hardcoded direto em public/admin/index.html (2x) — qualquer um que
+      // olhasse "ver código-fonte" tinha acesso total ao banco, sem precisar
+      // nem tentar logar. Fix: o admin não carrega mais a chave real —
+      // ensureSbClient() busca ela aqui, só depois de autenticar com o
+      // mesmo token que já protege qualquer outra ação deste arquivo.
+      // Nunca aceitar via body/POST — intencionalmente só GET, mesmo padrão
+      // de validate-token acima, pra ficar simples de chamar antes de criar
+      // o client do Supabase.
+      if (action === "get_admin_key") {
+        if (String(req.query.token || "") !== ADMIN_PASS) return res.status(401).json({ ok: false, error: "unauthorized" });
+        return res.status(200).json({ ok: true, key: SUPABASE_KEY });
+      }
       if (action === "list_colunistas") return handleListColunistas(res);
       if (action === "setup_storage") return handleSetupStorage(res);
       if (action === "limpar_pendentes_antigos") return handleLimparPendentesAntigos(req, res);
@@ -131,6 +144,7 @@ export default async function handler(req, res) {
       if (action === "interruptor_toggle") return handleInterruptorToggle(req, res);
       if (action === "banners") return handleBanners(req, res);
       if (action === "list_posts_colunista") return handleListPostsColunista(req, res);
+      if (action === "get_colunista_upload_key") return handleGetColunistaUploadKey(req, res);
       // 11/09/2026 — BUG REAL corrigido: o cron nativo da Vercel (vercel.json)
       // SEMPRE dispara via GET (comportamento fixo da plataforma), mas esta
       // whitelist de GET nunca incluía ig_priority_publish — toda chamada do
@@ -4348,6 +4362,25 @@ async function handleListPostsColunista(req, res) {
     .order("created_at", { ascending: false }).limit(100);
   if (postsErr) return res.status(500).json({ ok: false, error: postsErr.message });
   return res.status(200).json({ ok: true, posts: posts || [] });
+}
+
+// 07/12/2026 — Task #8 (auditoria): public/admin/colunista/index.html
+// (portal de autoatendimento do colunista) hardcodeava a JWT real de
+// service_role em texto puro, só pra usar sb.storage.from('posts-images')
+// (upload de imagem direto do navegador pro Storage — nunca pra consultar
+// tabela nenhuma, isso já vai todo via fetch()/action autenticada). Mesma
+// validação de sessão de handleListPostsColunista() acima — um colunista só
+// consegue a chave DEPOIS de logar de verdade com o próprio token dele.
+async function handleGetColunistaUploadKey(req, res) {
+  const colunista_id = req.query?.colunista_id;
+  const token = req.query?.token;
+  if (!colunista_id || !token) return res.status(401).json({ ok: false, error: "colunista_id e token obrigatorios" });
+  const { data: col, error } = await supabase.from("colunistas")
+    .select("id,ativo,session_token").eq("id", colunista_id).maybeSingle();
+  if (error || !col) return res.status(401).json({ ok: false, error: "colunista nao encontrado" });
+  if (!col.ativo) return res.status(403).json({ ok: false, error: "colunista inativo" });
+  if (col.session_token !== token) return res.status(401).json({ ok: false, error: "token invalido" });
+  return res.status(200).json({ ok: true, key: SUPABASE_KEY });
 }
 
 // 31/08/2026 — NOVO. Suporta "Devolver para revisão" e "Revisar com IA" em
