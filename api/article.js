@@ -275,7 +275,7 @@ export default async function handler(req, res) {
       publisher: {
         "@type": "Organization",
         name: "O Valor Capital",
-        logo: { "@type": "ImageObject", url: `${BASE}/images/logo-ovc.png` }
+        logo: { "@type": "ImageObject", url: `${BASE}/assets/vc-logo.png` }
       },
       mainEntityOfPage: { "@type": "WebPage", "@id": canonical },
       articleSection: catLabel,
