@@ -3,7 +3,7 @@ import crypto from "crypto";
 import { readFileSync } from "fs";
 import { join } from "path";
 import { detectPublicationLocation } from "../core/instagram_location.js";
-import { rewritePortal, rewriteColuna, gerarCartaoIronicoInstagram } from "../core/ai_portal.js";
+import { rewritePortal, rewriteColuna, gerarCartaoIronicoInstagram, callIA } from "../core/ai_portal.js";
 import { mirrorPostToBrasilOn, classificarParaBrasilOn } from "../core/brasilonMirror.js";
 import { normalizeCollabPolicy, shouldAutoAcceptCollab, normalizeInstagramUsername } from "../core/instagram_collab_policy.js";
 import { deleteVideoFromStorage } from "../core/storage.js";
@@ -242,6 +242,7 @@ export default async function handler(req, res) {
     if (action === "reels_render_sem_audio") return handleReelsRenderSemAudio(req, res, body);
     if (action === "revisar_texto_ia") return handleRevisarTextoIA(req, res, body);
     if (action === "reels_gerar_materia") return handleReelsGerarMateria(req, res, body);
+    if (action === "inteligencia") return handleInteligencia(req, res, body);
     if (action === "gerar_coluna") return handleGerarColuna(req, res, body);
     if (action === "aplicar_padrao_coluna") return handleAplicarPadraoColuna(req, res, body);
     if (action === "editar_conteudo") return handleEditarConteudo(req, res, body);
@@ -4468,6 +4469,85 @@ async function handleReelsGerarMateria(req, res, body) {
     });
   } catch (e) {
     return res.status(200).json({ ok: false, error: e.message || "Não foi possível gerar a matéria a partir desse texto." });
+  }
+}
+
+// 07/12/2026 — Task #15 (auditoria): /api/inteligencia (vercel.json linha
+// 122, dest=/api/manage?action=inteligencia) nunca teve handler EM LUGAR
+// NENHUM desde que a Suite OVC Inteligência foi criada (29/05/2026, "26
+// ferramentas") — mesma causa raiz já documentada acima pro Editor IA
+// (/api/editor_ia) e pro "Revisar com IA". Toda chamada real caía no
+// fallback genérico do dispatcher ("acao_indisponivel_no_modo_emergencia")
+// e a página inteira (public/inteligencia.html + public/inteligencia/,
+// via public/js/inteligencia.js + inteligencia-suite.js) sempre devolveu
+// só texto canned local — os 24 botões de ferramenta (reescrever,
+// resumidor, corretor, tradutor, humanizar, detector-ia,
+// email-profissional, whatsapp-pro, reformular-tom, resposta-critica,
+// roteiro-conversa, reclamacao, recurso-multa, carta-apresentacao,
+// peticao-simples, discurso, mensagem-especial, bio-perfil, ata-reuniao,
+// descricao-produto, proposta-comercial, gerador-nome, roteiro-video,
+// gerador-piada) e o assistente de chat/planejamento (dia, CRM, negócio,
+// documentos, radar) nunca geraram resposta real de IA.
+//
+// Fix: handler real, único kernel genérico (não o MASTER_PROMPT — Regra
+// Zero-B intacta, zero relação), que lê a instrução certa a partir do
+// `tool` recebido. `inteligencia-suite.js`'s askAi() mandava sempre
+// tool:'reescrever' hardcoded (achado literal da auditoria) — trocado
+// pra 'assistente-livre', a única entrada do mapa pensada pra pedido em
+// linguagem livre (plano do dia, follow-up de CRM, análise de documento
+// etc.), em vez de forçar todo esse conteúdo variado pela instrução de
+// "reescrever um texto".
+//
+// Sem checkAdmin() de propósito: a página não tem autenticação real ainda
+// (o formulário de login em public/inteligencia.html nunca é ligado a
+// nenhum fetch — achado separado, fora do escopo deste fix, reportado a
+// Roberto) e o frontend nunca manda token nenhum nesta chamada — exigir
+// auth aqui quebraria a ferramenta pra todo mundo, inclusive pro próprio
+// Roberto, sem mudar nada na própria página.
+const INTELIGENCIA_TOOL_INSTRUCOES = {
+  "reescrever": "Reescreva o texto abaixo com outras palavras, mantendo o sentido original.",
+  "resumidor": "Resuma o texto abaixo de forma clara e objetiva.",
+  "corretor": "Corrija a ortografia e a gramática do texto abaixo, mantendo o estilo e o sentido original.",
+  "tradutor": "Traduza o texto abaixo (para o idioma indicado nas preferências, ou para inglês se nenhum for indicado).",
+  "humanizar": "Reescreva o texto abaixo de forma mais humana e natural, removendo qualquer tom robótico ou genérico de IA.",
+  "detector-ia": "Analise se o texto abaixo parece ter sido escrito por uma IA generativa. Explique objetivamente os sinais encontrados (ou a ausência deles).",
+  "email-profissional": "Transforme o texto abaixo em um e-mail profissional, bem estruturado, com saudação e assinatura.",
+  "whatsapp-pro": "Transforme o texto abaixo em uma mensagem profissional para WhatsApp — direta, cordial, sem enrolação.",
+  "reformular-tom": "Reformule o tom do texto abaixo conforme indicado nas preferências (ex: mais formal, mais informal, mais assertivo).",
+  "resposta-critica": "Elabore uma resposta profissional e equilibrada à crítica descrita no texto abaixo.",
+  "roteiro-conversa": "Crie um roteiro de conversa/atendimento a partir do contexto abaixo.",
+  "reclamacao": "Redija uma reclamação formal a partir do contexto abaixo.",
+  "recurso-multa": "Redija um recurso de multa a partir do contexto abaixo.",
+  "carta-apresentacao": "Redija uma carta de apresentação profissional a partir do contexto abaixo.",
+  "peticao-simples": "Redija uma petição simples a partir do contexto abaixo.",
+  "discurso": "Redija um discurso a partir do contexto abaixo.",
+  "mensagem-especial": "Redija uma mensagem especial (aniversário, agradecimento, felicitação etc.) a partir do contexto abaixo.",
+  "bio-perfil": "Redija uma bio de perfil a partir do contexto abaixo.",
+  "ata-reuniao": "Redija uma ata de reunião a partir do contexto abaixo.",
+  "descricao-produto": "Redija uma descrição de produto, persuasiva e clara, a partir do contexto abaixo.",
+  "proposta-comercial": "Redija uma proposta comercial a partir do contexto abaixo.",
+  "gerador-nome": "Gere boas sugestões de nome a partir do contexto abaixo.",
+  "roteiro-video": "Redija um roteiro de vídeo a partir do contexto abaixo.",
+  "gerador-piada": "Crie uma piada curta e bem-humorada a partir do contexto abaixo.",
+  "assistente-livre": "Responda de forma útil, prática e direta ao pedido abaixo — se for planejamento do dia, follow-up de CRM, análise de documento ou oportunidade de negócio, entregue algo pronto para uso imediato, sem rodeios."
+};
+async function handleInteligencia(req, res, body) {
+  const tool = String(body?.tool || "").trim();
+  const text = String(body?.text || "").trim();
+  const options = body?.options && typeof body.options === "object" ? body.options : {};
+  if (!text) return res.status(200).json({ ok: false, error: "Texto vazio." });
+  const instrucao = INTELIGENCIA_TOOL_INSTRUCOES[tool] || INTELIGENCIA_TOOL_INSTRUCOES["assistente-livre"];
+  const prefsTxt = Object.keys(options).length
+    ? "\n\n(Preferências informadas: " + Object.entries(options).map(([k, v]) => `${k}=${v}`).join(", ") + ")"
+    : "";
+  const kernel = `Você é um assistente de redação do portal O Valor Capital, sempre em português do Brasil. ${instrucao} Responda só com o resultado final — sem comentar o que vai fazer, sem aspas envolvendo o texto todo, sem markdown.`;
+  try {
+    const raw = await callIA(kernel, text + prefsTxt, 1536);
+    const resultado = String(raw || "").trim();
+    if (!resultado) throw new Error("Resposta vazia");
+    return res.status(200).json({ ok: true, result: resultado });
+  } catch (e) {
+    return res.status(200).json({ ok: false, error: e.message || "Falha ao gerar resposta." });
   }
 }
 
