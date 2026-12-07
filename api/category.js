@@ -3,8 +3,8 @@ import { join } from "path";
 import { createClient } from "@supabase/supabase-js";
 import articleHandler from "./article.js";
 
-const OG_DEFAULT = "https://www.ovalorcapital.com.br/images/og-default.jpg";
-const LOGO = "https://www.ovalorcapital.com.br/images/logo-ovc.png";
+const OG_DEFAULT = "https://www.ovalorcapital.com.br/assets/og-default.jpg";
+const LOGO = "https://www.ovalorcapital.com.br/assets/vc-logo.png";
 const SITE = "O Valor Capital";
 
 const BASE = "https://www.ovalorcapital.com.br";

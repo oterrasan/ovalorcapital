@@ -7,7 +7,7 @@ const SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZ
 const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
 
 const BASE = "https://www.ovalorcapital.com.br";
-const OG_DEFAULT = `${BASE}/images/og-default.jpg`;
+const OG_DEFAULT = `${BASE}/assets/og-default.jpg`;
 const OLD_SUPABASE_REF = "bfsegqdgscudtdgwdyci";
 
 const CAT_PATH = {

@@ -181,6 +181,7 @@ h1, h2, h3, h4, h5 { margin: 0; }
 .bon-catpill.cat-futebol { background: var(--azul-light); }
 .bon-catpill.cat-politica { background: var(--azul); }
 .bon-catpill.cat-policia { background: var(--ink-fixed); }
+.bon-catpill.cat-giro { background: var(--verde-dark); }
 
 /* ── FRONTPAGE — 2 colunas como jornal impresso ── */
 .bon-frontpage {

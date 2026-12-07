@@ -460,7 +460,11 @@ async function callGemini(systemKernel, userContent, maxTokens = 8192, opts = {}
 // falharem de verdade, a chamada simplesmente propaga o erro (não mascara
 // mais atrás de um fallback silencioso), o que é a prioridade máxima de
 // investigação de qualquer sessão futura (ver IA_KEYS_POLICY.md).
-async function callIA(systemKernel, userContent, maxTokens = 8192, opts = {}) {
+// 07/12/2026 — Task #15 (auditoria): exportada pra api/manage.js poder
+// reusar o mesmo motor Gemini pra respostas de texto livre (suite OVC
+// Inteligência) sem precisar do formato de artigo (TITULO/CORPO/etc do
+// MASTER_PROMPT). Nenhuma mudança de comportamento — só vira exportável.
+export async function callIA(systemKernel, userContent, maxTokens = 8192, opts = {}) {
   return callGemini(systemKernel, userContent, maxTokens, opts);
 }
 

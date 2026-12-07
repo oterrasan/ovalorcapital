@@ -1,8 +1,8 @@
 import { readFileSync } from "fs";
 import { join } from "path";
 
-const OG_DEFAULT = "https://www.ovalorcapital.com.br/images/og-default.jpg";
-const LOGO = "https://www.ovalorcapital.com.br/images/logo-ovc.png";
+const OG_DEFAULT = "https://www.ovalorcapital.com.br/assets/og-default.jpg";
+const LOGO = "https://www.ovalorcapital.com.br/assets/vc-logo.png";
 const SITE = "O Valor Capital";
 
 const PAGES = {

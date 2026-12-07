@@ -135,12 +135,25 @@
       var turno1 = new Date("2026-10-04T00:00:00-03:00").getTime();
       var turno2 = new Date("2026-10-25T00:00:00-03:00").getTime();
       var agora = Date.now();
-      var alvo = agora < turno1 ? turno1 : turno2;
-      var label = agora < turno1 ? "1º turno" : "2º turno";
-      var dias = Math.max(0, Math.ceil((alvo - agora) / 86400000));
-      cdSlot.innerHTML = dias > 0
-        ? '<strong>' + dias + "</strong> dia" + (dias === 1 ? "" : "s") + " para o " + label
-        : "Dia de votação!";
+      // 07/12/2026 — Task #12 (auditoria): com os dois turnos já passados,
+      // o Math.max(0,...) zerava "dias" pra sempre e isto mostrava "Dia de
+      // votação!" permanentemente, meses depois da eleição ter acabado. Não
+      // existe próxima eleição geral pra contar (a próxima é só em 2030) —
+      // esconde a contagem regressiva por completo quando o ciclo encerrou,
+      // mesmo padrão já usado no resto do widget pra "sem conteúdo" (nunca
+      // mostrar número/estado falso). A lista de manchetes abaixo continua
+      // funcionando normalmente — cobertura eleitoral (municipal, 2030 etc.)
+      // segue relevante mesmo depois disso.
+      if (agora >= turno2) {
+        cdSlot.style.display = "none";
+      } else {
+        var alvo = agora < turno1 ? turno1 : turno2;
+        var label = agora < turno1 ? "1º turno" : "2º turno";
+        var dias = Math.max(0, Math.ceil((alvo - agora) / 86400000));
+        cdSlot.innerHTML = dias > 0
+          ? '<strong>' + dias + "</strong> dia" + (dias === 1 ? "" : "s") + " para o " + label
+          : "Dia de votação!";
+      }
     }
     if (listSlot) {
       renderFilteredList(

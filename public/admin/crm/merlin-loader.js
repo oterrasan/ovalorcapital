@@ -292,7 +292,11 @@
 
   async function loadMerlinSample() {
     try {
-      const response = await fetch("/admin/crm/data/merlin-sample-500.b64", { cache: "no-store" });
+      // 07/12/2026 — Task #9: deixou de ser um arquivo estático público.
+      // window.OVC_CRM_TOKEN é setado pelo gate de login no fim de
+      // index.html, só depois de autenticar com a mesma senha do admin.
+      const token = window.OVC_CRM_TOKEN || "";
+      const response = await fetch(`/api/manage?action=crm_sample_data&token=${encodeURIComponent(token)}`, { cache: "no-store" });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       merlinData = normalizeMerlinPayload(await readMerlinPayload(response));
       selectedCompanyId =
@@ -306,5 +310,8 @@
   }
 
   render();
-  loadMerlinSample();
+  // 07/12/2026 — não dispara mais sozinho: espera o gate de login (fim de
+  // index.html) chamar isto depois de autenticar, pra window.OVC_CRM_TOKEN
+  // já estar pronto quando loadMerlinSample() de fato buscar os dados.
+  window.__ovcCrmStartLoad = loadMerlinSample;
 })();
