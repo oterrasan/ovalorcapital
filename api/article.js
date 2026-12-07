@@ -237,6 +237,27 @@ export default async function handler(req, res) {
     const description = clean(row.comentario_fixado || stripHtml(row.conteudo || "").slice(0, 220));
     const slugClean = slugify(title);
     const canonical = `${BASE}/${catPath}/${slugClean}-${id8}/`;
+
+    // 07/12/2026 — causa raiz real de URLs duplicadas/canonical-drift
+    // (achado externo de SEO + confirmado lendo este próprio handler): o
+    // lookup abaixo (findArticle) sempre casa só pelo id8 -- cat/slug da
+    // URL NUNCA eram comparados contra o que o artigo tem agora. Se o
+    // título ou a categoria mudam depois de publicado (edição manual,
+    // reclassificação), a URL ANTIGA continua respondendo 200 pra sempre,
+    // com um canonical apontando pra URL NOVA -- duas URLs indexáveis pro
+    // mesmo conteúdo, nunca uma redirecionando pra outra. Fix: se o
+    // cat/slug realmente pedido não bate com o canonical de verdade,
+    // devolve 301 pra lá -- zero mudança de comportamento quando a URL
+    // pedida já é a correta (o caso de longe mais comum).
+    const requestedCatSeg = String(req.query.cat || "").toLowerCase();
+    const requestedSlugSeg = slug.toLowerCase();
+    const trueSlugSeg = `${slugClean}-${id8}`.toLowerCase();
+    if (requestedCatSeg !== catPath || requestedSlugSeg !== trueSlugSeg) {
+      res.setHeader("Location", canonical);
+      res.setHeader("Cache-Control", "no-store");
+      return res.status(301).end();
+    }
+
     const publishedAt = row.published_at || row.created_at || new Date().toISOString();
     const modifiedAt = row.updated_at || publishedAt;
     const catLabel = CAT_LABEL[articleCat] || CAT_LABEL[catKey] || "Notícias";
