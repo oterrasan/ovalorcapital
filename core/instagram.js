@@ -19,10 +19,15 @@ const BASE = "https://graph.facebook.com/v25.0";
 // API real pra confirmar com fato, não suposição: criei um container de
 // teste (nunca publicado) com os 5 nomes — resposta real da Meta:
 // HTTP 200, {"id":"18609624772065987"}. Sem rejeição nenhuma. O teto de
-// 3 não existe de verdade, pelo menos pra esta conta/config. Os 5:
-// oterrasan, souabetaferreira, adriana.ferreirasp, amichelefroes,
-// obrasilon.
-const REEL_COLLABORATORS = ["oterrasan", "souabetaferreira", "adriana.ferreirasp", "amichelefroes", "obrasilon"];
+// 3 não existe de verdade, pelo menos pra esta conta/config.
+// 07/12/2026 — Roberto: "remova as colabs automáticas com aceite do meu
+// perfil, o @oterrasan, tanto do brasilon quanto do ovalorcapital. Deixe
+// eles produzirem os conteúdos sem as colabs por enquanto, SOMENTE
+// MANTENHA AS COLABS para COLUNISTAS." @oterrasan removido desta lista —
+// nenhum Reel comum convida/marca ele mais (Reels não têm mecanismo de
+// colunista, só o feed tem, ver collaboratorForColunista). Os 4
+// restantes continuam tagueados normalmente.
+const REEL_COLLABORATORS = ["souabetaferreira", "adriana.ferreirasp", "amichelefroes", "obrasilon"];
 const COLLAB_POR_ASSUNTO = {
   politica: "oterrasan",
   economia: "adriana.ferreirasp",
@@ -88,6 +93,17 @@ export function collaboratorForFeedPost(post) {
 // ganha de uma regra genérica por assunto) — ver os 2 pontos que
 // chamam as duas em api/manage.js.
 export function collaboratorForSubject(post) {
+  // 07/12/2026 — Roberto: "remova as colabs automáticas com aceite do meu
+  // perfil, o @oterrasan, tanto do brasilon quanto do ovalorcapital. Deixe
+  // eles produzirem os conteúdos sem as colabs por enquanto, SOMENTE
+  // MANTENHA AS COLABS para COLUNISTAS." Zero colaborador por assunto
+  // (política/economia/finanças/polícia) — mesmo padrão já usado em
+  // collaboratorForFeedPost (01/10/2026, ver acima). collaboratorForColunista
+  // (crédito ao autor de uma coluna pessoal) continua intocada — é a única
+  // exceção que ele pediu pra manter. É só remover o "return null" abaixo
+  // pra reativar esta regra, se ele pedir de volta.
+  return null;
+  /*
   if (!post) return null;
   let tags = [];
   if (Array.isArray(post.user_tags)) tags = post.user_tags;
@@ -99,6 +115,7 @@ export function collaboratorForSubject(post) {
     if (POLICIA_KW.some(kw => texto.includes(kw))) return "oterrasan";
   }
   return null;
+  */
 }
 
 // 16/11/2026 — Roberto: "coloque COLABS automáticas quando conteúdos forem
