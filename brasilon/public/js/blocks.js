@@ -10,8 +10,13 @@
 // vertical dos itens de propósito (masonry escalonado). home.js e
 // category.js só chamam BonBlocks.renderBlocks(posts) e injetam o HTML.
 (function () {
-  var CAT_LABEL = { "brasil-on": "Brasil ON", politica: "Política", policia: "Polícia", futebol: "Futebol" };
-  var CAT_SLUG = { "brasil-on": "brasil-on", politica: "politica", policia: "policia", futebol: "futebol" };
+  // 07/12/2026 — Task #11 (auditoria): "giro" é categoria real do Brasil ON
+  // desde sempre (ver brasilon/api/article.js, que já tem o label certo) —
+  // só faltava aqui, no motor de cards client-side. Sem isso, todo post de
+  // giro renderizava com a pílula sem cor (catClass() caía no "" do
+  // fallback) e com o texto cru "giro" em vez de "Giro".
+  var CAT_LABEL = { "brasil-on": "Brasil ON", politica: "Política", policia: "Polícia", futebol: "Futebol", giro: "Giro" };
+  var CAT_SLUG = { "brasil-on": "brasil-on", politica: "politica", policia: "policia", futebol: "futebol", giro: "giro" };
 
   function esc(s) {
     return String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
