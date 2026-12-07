@@ -132,6 +132,26 @@ export default async function handler(req, res) {
         if (String(req.query.token || "") !== ADMIN_PASS) return res.status(401).json({ ok: false, error: "unauthorized" });
         return res.status(200).json({ ok: true, key: SUPABASE_KEY });
       }
+      // 07/12/2026 — Task #9 (auditoria): public/admin/crm/data/merlin-
+      // sample-500.b64 era servido como arquivo estático público — 500
+      // empresas reais + contatos reais (nomes, cargos) baixáveis por
+      // qualquer um, sem login nenhum, direto pela URL do arquivo. O
+      // próprio código do protótipo (merlin-loader.js) já documentava que
+      // "depois da validação visual, a carga completa deve ir para tabelas
+      // privadas e API autenticada" — nunca foi feito. Fix mínimo: o
+      // arquivo saiu de public/ (agora em data/, fora do alcance do
+      // servidor de arquivos estáticos) e só é servido aqui, autenticado
+      // pelo mesmo ADMIN_PASS do resto do admin.
+      if (action === "crm_sample_data") {
+        if (String(req.query.token || "") !== ADMIN_PASS) return res.status(401).json({ ok: false, error: "unauthorized" });
+        try {
+          const raw = readFileSync(join(process.cwd(), "data", "merlin-sample-500.b64"), "utf-8");
+          res.setHeader("Content-Type", "text/plain; charset=utf-8");
+          return res.status(200).send(raw);
+        } catch (_) {
+          return res.status(404).json({ ok: false, error: "not found" });
+        }
+      }
       if (action === "list_colunistas") return handleListColunistas(res);
       if (action === "setup_storage") return handleSetupStorage(res);
       if (action === "limpar_pendentes_antigos") return handleLimparPendentesAntigos(req, res);
