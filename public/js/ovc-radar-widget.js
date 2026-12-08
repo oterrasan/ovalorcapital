@@ -111,8 +111,22 @@
     document.head.appendChild(sty);
   }
 
+  // 07/12/2026 — Task #14 (auditoria): sem p.url, caía na listagem genérica
+  // da categoria (link morto, perde o artigo) em vez de montar o slug real
+  // — inconsistente com os widgets irmãos (ex: ovc-radar-motor.js), que já
+  // sempre reconstroem a URL do artigo. Mesmo slugify() copiado de lá
+  // (usando \p{Mn} em vez do range literal de diacríticos — equivalente
+  // depois de .normalize('NFD'), mas sem risco de corrupção do range
+  // literal em edição/transmissão de texto).
+  function slugify(s) {
+    return String(s || '').toLowerCase()
+      .normalize('NFD').replace(/\p{Mn}/gu, '')
+      .replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 55);
+  }
   function buildHref(p) {
-    return p.url || ('/' + (p.categoria || 'esportes') + '/');
+    if (p.url) return p.url;
+    var cat = p.categoria || 'esportes';
+    return '/' + cat + '/' + slugify(p.titulo) + '-' + String(p.id || '').slice(0, 8) + '/';
   }
 
   function renderFeatured(p) {

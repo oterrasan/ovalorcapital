@@ -17,11 +17,17 @@
             ? new Date(p.data).toLocaleDateString('pt-BR',{day:'2-digit',month:'long',year:'numeric'})
             : '';
 
-          var corpo = (p.corpo || p.resumo || '')
-            .split(/\n\n+/).filter(function(l){ return l.trim(); })
-            .map(function(l){
-              return '<p style="font-size:16px;line-height:1.9;margin:0 0 16px;">' + l + '</p>';
-            }).join('');
+          // 07/12/2026 — Task #10: /api/portal-posts devolve o corpo real em
+          // p.conteudo (HTML pronto, com os próprios <p>) e o resumo curto
+          // em p.comentario_fixado (texto puro) — nunca p.corpo/p.resumo,
+          // que não existem na resposta real (formatPost() em
+          // api/portal-posts.js). Esta branch (modo "?id=" sem redirect
+          // servidor, ver comentário no topo do arquivo) hoje praticamente
+          // não executa mais em produção, mas não há motivo pra deixar
+          // renderizar corpo sempre vazio se algum dia rodar.
+          var corpo = p.conteudo
+            ? p.conteudo
+            : (p.comentario_fixado ? '<p style="font-size:16px;line-height:1.9;margin:0 0 16px;">' + p.comentario_fixado + '</p>' : '');
 
           var heroEl = document.querySelector('[data-hero-card]');
           if (heroEl) {
@@ -59,31 +65,44 @@
       OVC.applyCategoryColor(slug);
     }
 
-    var CAT_PATH = {
-      politica:'politica',economia:'economia',negocios:'negocios',
-      financas:'financas',investimentos:'financas',seguros:'financas',mercados:'financas',
-      educacao:'educacao',industria:'industria',tecnologia:'tecnologia',
-      esportes:'esportes',saude:'saude',familia:'familia',
-      tributacao:'tributos',regulacao:'regulacao',internacional:'internacional',
-      parcerias:'parcerias',variedades:'variedades',investigativo:'investigativo',
-      seguranca:'seguranca',cultura:'cultura',profissoes:'profissoes',
-      vagas:'vagas',concursos:'concursos',imoveis:'imoveis',esg:'esg',
-      defesa:'defesa',religiao:'religiao',colunistas:'colunistas',vc:'colunistas',
-      geral:'politica'
-    };
-
+    // 07/12/2026 — Task #10 (auditoria): CAT_PATH/LABEL tinham a taxonomia
+    // EXTINTA (educacao, mercados, seguros, tributacao/regulacao separados,
+    // parcerias, variedades, investigativo, seguranca, cultura, profissoes,
+    // vagas, concursos, imoveis, esg, defesa, religiao — todas consolidadas
+    // há tempos nas categorias atuais) e nem incluíam "brasil-on"/"giro",
+    // duas das categorias mais usadas hoje — qualquer post dessas duas caía
+    // no fallback "politica" (link errado) com o rótulo "Geral" (exibição
+    // errada). buildUrl() também gerava link antigo /categoria/?id=XXXX em
+    // vez da URL real (/categoria/titulo-slug-id8/) — causa raiz já
+    // corrigida no servidor (api/category.js, 04/11/2026: qualquer ?id=
+    // hoje é 301 pra URL real, nunca mais termina em página quebrada), mas
+    // o link ainda saía com 1 redirect a mais do que precisa.
+    //
+    // Fix: cada post que chega aqui (via /api/portal-posts) já vem com
+    // p.url pronto, calculado no servidor com a taxonomia atual de verdade
+    // (api/portal-posts.js's formatPost()/normalizeCat()) — mesmo padrão já
+    // usado em ovc-radar-widget.js (Task #14). buildUrl() só usa p.url
+    // direto; LABEL mantido só pra exibição, com o mesmo mapa canônico de
+    // api/article.js's CAT_LABEL (ativas + legado, pra nunca cair em
+    // "Geral" por engano se algum dado antigo não normalizado aparecer).
     var LABEL = {
-      politica:'Política',economia:'Economia',negocios:'Negócios',
-      financas:'Finanças',investimentos:'Investimentos',mercados:'Mercados',tributacao:'Tributação',
-      regulacao:'Regulação',seguros:'Seguros',saude:'Saúde',familia:'Família',
-      tecnologia:'Tecnologia',industria:'Indústria',educacao:'Educação',
-      esportes:'Esportes',cultura:'Cultura',patrimonio:'Patrimônio',
-      internacional:'Internacional',geral:'Geral'
+      'brasil-on':'Brasil On', politica:'Política', economia:'Economia',
+      financas:'Finanças', negocios:'Negócios', tecnologia:'Tecnologia',
+      internacional:'Internacional', industria:'Indústria', familia:'Família',
+      esportes:'Esportes', giro:'Giro', colunistas:'Colunistas', vc:'Colunistas',
+      // Legado (artigos antigos com user_tags antigas)
+      investimentos:'Finanças', seguros:'Finanças', mercados:'Finanças',
+      saude:'Brasil On', carreira:'Brasil On', imoveis:'Brasil On',
+      cultura:'Brasil On', religiao:'Brasil On', educacao:'Brasil On',
+      variedades:'Brasil On', investigativo:'Brasil On', seguranca:'Brasil On',
+      esg:'Brasil On', defesa:'Brasil On', profissoes:'Brasil On',
+      vagas:'Brasil On', concursos:'Brasil On', parcerias:'Negócios',
+      tributos:'Economia', tributacao:'Economia', regulacao:'Economia',
+      geral:'Política'
     };
 
     function buildUrl(p){
-      var cat = CAT_PATH[p.categoria||'geral'] || 'politica';
-      return '/' + cat + '/?id=' + (p.id||'').slice(0,8);
+      return p.url || ('/' + (LABEL[p.categoria] ? p.categoria : 'politica') + '/');
     }
 
     function dataBr(dt){
@@ -112,10 +131,11 @@
         var all = (json.posts||[]).filter(function(p){ return p.titulo && p.titulo.length > 0; });
         if (!all.length) return;
 
+        // p.categoria já vem normalizado/canônico do servidor (ver comentário
+        // acima) — compara direto, sem precisar remapear de novo aqui.
         var filtered = slug
           ? all.filter(function(p){
-              var mappedCat = CAT_PATH[p.categoria] || p.categoria;
-              return mappedCat === slug || (p.tags && p.tags.indexOf(slug) !== -1);
+              return p.categoria === slug || (p.tags && p.tags.indexOf(slug) !== -1);
             })
           : all;
 
@@ -132,7 +152,7 @@
               '<div>' +
                 '<div style="font-size:11px;color:var(--ovc-accent,#2563eb);font-weight:600;margin-bottom:6px;">' + label(p.categoria) + '</div>' +
                 '<h2 style="font-size:20px;font-weight:800;line-height:1.25;margin:0 0 8px;"><a href="' + url + '" style="color:inherit;text-decoration:none;">' + (p.titulo||'') + '</a></h2>' +
-                '<p style="font-size:13px;color:var(--ovc-muted,#64748b);margin:0 0 8px;">' + (p.resumo||'').slice(0,140) + '</p>' +
+                '<p style="font-size:13px;color:var(--ovc-muted,#64748b);margin:0 0 8px;">' + (p.comentario_fixado||'').slice(0,140) + '</p>' +
                 '<div style="font-size:11px;color:var(--ovc-muted,#64748b);">Redação OVC · ' + dataBr(p.data) + '</div>' +
               '</div>' +
             '</article>';

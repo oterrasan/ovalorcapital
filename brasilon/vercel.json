@@ -3,7 +3,8 @@
   "outputDirectory": "public",
   "crons": [
     { "path": "/api/manage?action=sync&pass=ovc-admin-2026-secreto", "schedule": "*/20 0-2,9-23 * * *" },
-    { "path": "/api/manage?action=instagram_auto_publish&pass=ovc-admin-2026-secreto", "schedule": "*/15 * * * *" }
+    { "path": "/api/manage?action=instagram_auto_publish&pass=ovc-admin-2026-secreto", "schedule": "*/15 * * * *" },
+    { "path": "/api/manage?action=comprimir_bon_ig_posted_antigo&pass=ovc-admin-2026-secreto", "schedule": "30 3 * * *" }
   ],
   "functions": {
     "api/manage.js": { "maxDuration": 120 }

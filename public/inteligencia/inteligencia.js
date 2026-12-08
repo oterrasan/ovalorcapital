@@ -35,6 +35,11 @@
     if (titleEl) titleEl.textContent = titles[panelName] || 'OVC Inteligência';
   }
 
+  // 02/12/2026 — fallback de senha hardcoded removido (vazava em texto puro
+  // via "ver código-fonte"). O handler real de /api/auth/validate-token via
+  // POST estava quebrado desde sempre (api/manage.js só tratava essa action
+  // dentro do bloco GET) — corrigido no backend no mesmo commit, então a
+  // validação real agora funciona de verdade, sem precisar de fallback.
   async function validateToken(token) {
     try {
       const response = await fetch('/api/auth/validate-token', {
@@ -43,14 +48,11 @@
         body: JSON.stringify({ token })
       });
       const data = await response.json();
-      if (data.valid === true) return true;
+      return data.valid === true;
     } catch (err) {
       console.error('Erro ao validar via API:', err);
+      return false;
     }
-    
-    // Fallback: validação local com senha padrão
-    const defaultPassword = 'ovc-admin-2026-secreto';
-    return token === defaultPassword;
   }
 
   function showApp() {

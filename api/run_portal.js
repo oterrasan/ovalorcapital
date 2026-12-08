@@ -197,15 +197,23 @@ function pautaParecida(titulo, recentes) {
 }
 function janelaOk() { const br = new Date(Date.now() - 3 * 3600000); const minutos = br.getUTCHours() * 60 + br.getUTCMinutes(); return minutos >= 420 || minutos <= 30; }
 // 18/11/2026 — Roberto: "nao é pra gerar conteudo de madrugada em NADA, SO NOS
-// HORARIOS QUE MANDEI". O cron do vercel.json já tem 0-2,9-23 (UTC) = 06h-00h BRT
+// HORARIOS QUE MANDEI". O cron do vercel.json tinha 0-2,9-23 (UTC) = 06h-00h BRT
 // ativo, mas usa force=true hardcoded na URL, que bypassa janelaOk() por completo —
 // e um disparo fora de hora (atraso do agendador da Vercel, chamada manual, etc)
 // gerava conteúdo real mesmo durante a pausa. Este é o gate redundante no CÓDIGO,
 // independente de force, mesmo padrão já usado pro Instagram (_igAutoDentroDaJanelaAtiva).
+// 22/11/2026 — 🔴 Roberto, furioso, com o sistema publicando às 18h51 BRT:
+// "o sistema só opera e só gera conteúdo agora... das 6 da manhã às 17 da
+// tarde. E acabou. Fora isso, só se eu fizer manualmente." Janela estreitada
+// de 06h-00h BRT pra 06h-17h BRT — confirmado com dado real (hora do
+// servidor + cron ainda rodando às 18h51 BRT) que a janela antiga nunca
+// tinha sido de fato apertada pra isso, só pra 00h-06h. Cron do vercel.json
+// (commit isolado, Regra Zero-F) atualizado junto, de 0-2,9-23 pra 9-19 UTC
+// = 06h-17h BRT — os dois precisam ficar sempre em sincronia.
 function pausaNoturnaAtiva() {
   const br = new Date(Date.now() - 3 * 3600000);
   const minutos = br.getUTCHours() * 60 + br.getUTCMinutes();
-  return minutos < 360; // true = dentro de 00h-06h BRT, geração deve ficar bloqueada
+  return minutos < 360 || minutos >= 1020; // ativo só 06h-17h BRT (360-1020 min); fora disso, bloqueado
 }
 function badSourceImageUrl(url) {
   if (!url || url.length < 12) return true;
@@ -591,26 +599,53 @@ async function _finalizarLinkJob(key, ok, info) {
 // Runner pede os pedidos pendentes. peek:true só conta, sem reservar.
 async function handleLinkJobsPendentes(req, res, body) {
   if (!_linkTokenOk(req, body)) return res.status(401).json({ ok: false, error: "unauthorized" });
-  // 18/11/2026 — mesmo gate de handleMetropolesTiktokRegistrar: nunca marca
-  // nada como "processing" nem entrega trabalho ao runner durante a pausa —
-  // o job fica como estava (pending), retomado sozinho às 06h BRT. Cobre
-  // tanto job criado pelo robô quanto qualquer link social que Roberto
-  // tenha colado e precisasse do runner — "sistema todo deve ser travado...
-  // em NADA" (Roberto). peek:true também respeita, pra não acender badge de
-  // pendência no admin sugerindo que algo vai rodar sozinho à noite.
-  if (pausaNoturnaAtiva()) return res.status(200).json({ ok: true, count: 0, jobs: [], info: "pausado_madrugada" });
-  const { data, error } = await supabase.from("config").select("key,value").like("key", `${LINK_JOB_PREFIX}%`).limit(50);
+  // 18/11/2026 — gate original (ver histórico): durante a pausa, nunca marca
+  // nada como "processing" nem entrega trabalho de DESCOBERTA AUTOMÁTICA
+  // (robô de TikTok/Instagram) ao runner — "sistema todo deve ser travado...
+  // em NADA" (Roberto). peek:true também respeita pra não acender badge de
+  // pendência sugerindo que algo vai rodar sozinho à noite.
+  // 20/11/2026 — 🔴 CORRIGIDO: essa regra bloqueava também o job que o
+  // próprio Roberto criou colando um link manualmente no admin ("Novo
+  // link"/"Em lote") — confirmado com caso real: 2 links de TikTok colados
+  // por ele às 04h50 BRT (fora da automação) ficaram presos em "Na fila"
+  // até 06h00, mesmo handleLinkManual já documentando desde 23/10/2026 que
+  // a submissão manual "funciona mesmo com AUTOMATION desligado ou fora da
+  // janela... de propósito". O próprio comentário de 18/11 já previa essa
+  // distinção ("o sistema so deve produzir conteudos se forem MANUAIS e se
+  // eu FIZER MANUALMENTE") — só nunca foi aplicada aqui. Fix: durante a
+  // pausa, filtra por job — descoberta automática (sem origem:"manual",
+  // robô de TikTok/Instagram) continua bloqueada; link colado por Roberto
+  // (_filaAutomaticaSocial, origem:"manual") passa direto, a qualquer hora.
+  const pausado = pausaNoturnaAtiva();
+  // 20/11/2026 — 🔴 causa raiz real de "nada sai da fila, fica tudo 'Na
+  // fila' pra sempre" (confirmado com dado real: 1.712 pedidos acumulados,
+  // alguns com 10 dias, todos status:pending/attempts:0 — nunca sequer
+  // tentados uma vez). Dois problemas reais juntos:
+  // 1) .limit(50) SEM .order() — Postgres não garante nenhuma ordem
+  //    estável sem ORDER BY explícito; com o backlog bem maior que 50,
+  //    um pedido antigo podia nunca cair dentro da janela de 50 que o
+  //    banco decide devolver. Fix: .order("key") — a chave começa com o
+  //    timestamp em ms (LINK_JOB__<ms>_<rand>), então ordenar por chave
+  //    = ordenar por idade real, sempre processando o mais antigo primeiro.
+  // 2) só 3 por rodada — rendia perto de nada contra um backlog de milhares
+  //    (robô de TikTok + robô de Instagram, 16 contas no total, + Roberto
+  //    colando link manualmente). Subido pra 10 (mesmo teto já usado em
+  //    "Em lote" no admin) — ainda cabe tranquilo nos 20min de timeout do
+  //    job (cada vídeo real leva segundos, não minutos).
+  const { data, error } = await supabase.from("config").select("key,value").like("key", `${LINK_JOB_PREFIX}%`).order("key", { ascending: true }).limit(400);
   if (error) return res.status(500).json({ ok: false, error: error.message });
   const staleBefore = Date.now() - 30 * 60 * 1000;
   const jobs = [];
   for (const row of data || []) {
     let job; try { job = JSON.parse(row.value || "{}"); } catch (_) { continue; }
     const stale = job.status === "processing" && Date.parse(job.processing_at || 0) < staleBefore;
-    if (job.status === "pending" || stale) jobs.push({ key: row.key, job });
+    if (job.status !== "pending" && !stale) continue;
+    if (pausado && job.origem !== "manual") continue;
+    jobs.push({ key: row.key, job });
   }
-  if (body?.peek === true) return res.status(200).json({ ok: true, count: jobs.length });
+  if (body?.peek === true) return res.status(200).json({ ok: true, count: jobs.length, pausado_madrugada: pausado });
   const out = [];
-  for (const { key, job } of jobs.slice(0, 3)) {
+  for (const { key, job } of jobs.slice(0, 10)) {
     const path = `link-capture/${key.replace(/[^a-zA-Z0-9_-]/g, "")}.mp4`;
     let upload = null;
     try {
@@ -646,6 +681,24 @@ const TIKTOK_ROBO_CONTAS = {
   profdanuzioneto: "brasil-on"
 };
 const TIKTOK_ROBO_MARCA = "TIKTOK_ROBO_TT__";
+// 20/11/2026 — Roberto: "Encontre uma forma do nosso sistema conseguir
+// capturar videos do instagram. isso agora passa a ser a sua prioridade."
+// Mesmos veículos/categorias do robô de TikTok acima — é o mesmo motivo:
+// perfis que publicam alto volume de vídeo curto diariamente. A conta de
+// captura (instagram-private-api, config IG_CAPTURA_CONTA — já cadastrada
+// e logada pra Reescrita por Link de um link avulso, ver
+// scripts/instagram-login.mjs) também sabe LISTAR o feed recente de um
+// perfil (ig.feed.user) — não só buscar 1 post por código. Quem lista é o
+// runner (instagram-auto.yml, job capturar_links,
+// scripts/instagram-robo-descobrir.mjs), que manda a lista aqui, uma conta
+// por chamada — mesmo padrão do robô de TikTok, nunca a Vercel (login
+// automatizado numa function serverless sem estado persistente reloga a
+// cada chamada, aumentando ainda mais o risco já real de bloqueio/desafio
+// da conta — ver aviso no topo do script do runner).
+const INSTAGRAM_ROBO_MARCA = "INSTAGRAM_ROBO_IG__";
+// Mesma idade máxima e mesmo espírito da regra intocável do TikTok acima
+// ("nao pode capturar nada repetido") — aplicado aqui por consistência de
+// design, não por ordem explícita de Roberto sobre o Instagram especificamente.
 // 🔒 10/11/2026 — Roberto: "nao pode capturar nada repetido! entao, a
 // idade deve ser preservada como unica regra intocavel." — NUNCA remover
 // este filtro, mesmo que outra regra de exclusão de captura seja pedida
@@ -700,6 +753,10 @@ async function autoMetropolesTiktok(req, res, body) {
   const vistos = new Set();
   const { data: marcas } = await supabase.from("config").select("key").in("key", ids.map(id => TIKTOK_ROBO_MARCA + id));
   (marcas || []).forEach(m => vistos.add(m.key.slice(TIKTOK_ROBO_MARCA.length)));
+  // 02/12/2026 — também consulta os arquivos mensais (ver
+  // _comprimirMarcasRoboAntigas): ID comprimido 7+ dias atrás nunca pode
+  // parecer "novo" de novo.
+  (await _marcasArquivadasRobo(TIKTOK_ROBO_MARCA)).forEach(id => vistos.add(id));
   const { data: jaPosts } = await supabase.from("posts").select("metrics").or(ids.map(id => `metrics->>fonte_link_manual.ilike.*${id}*`).join(",")).limit(50);
   (jaPosts || []).forEach(p => { const l = String(p?.metrics?.fonte_link_manual || ""); ids.forEach(id => { if (l.includes(id)) vistos.add(id); }); });
   const { data: jobs } = await supabase.from("config").select("value").like("key", `${LINK_JOB_PREFIX}%`).limit(200);
@@ -720,6 +777,238 @@ async function autoMetropolesTiktok(req, res, body) {
     await log("info", `[tiktok-robo] @${user}: ${criados.length} vídeo(s) novo(s) enviados pra captura (categoria: ${categoria})`);
   }
   return res.status(200).json({ ok: true, generated: criados.length, user, listados: videos.length, recentes: recentes.length, criados });
+}
+
+// 20/11/2026 — robô de descoberta automática de vídeo novo no Instagram
+// (ver comentário em INSTAGRAM_ROBO_MARCA acima). Mesma estrutura de
+// handleMetropolesTiktokRegistrar/autoMetropolesTiktok, só troca o id
+// numérico do TikTok pelo código (shortcode) do post/reel do Instagram.
+async function handleInstagramRoboRegistrar(req, res, body) {
+  if (!_linkTokenOk(req, body)) return res.status(401).json({ ok: false, error: "unauthorized" });
+  if (!(await automacaoAtiva())) return res.status(200).json({ ok: true, generated: 0, info: "automacao_geral_desligada" });
+  // Mesma regra de 18/11/2026 já aplicada ao robô de TikTok (nunca gerar
+  // conteúdo de madrugada sem ação manual de Roberto) — esta função só
+  // lista e enfileira, mas o pedido dele foi "sistema todo", sem exceção.
+  if (pausaNoturnaAtiva()) return res.status(200).json({ ok: true, generated: 0, info: "pausado_madrugada" });
+  const user = String(body.user || "").toLowerCase().replace(/[^a-z0-9._]/g, "");
+  const categoria = TIKTOK_ROBO_CONTAS[user] || "brasil-on";
+  const videos = Array.isArray(body.videos) ? body.videos.slice(0, 40) : [];
+  return autoInstagramRobo(req, res, { ...body, user, categoria, videos });
+}
+async function autoInstagramRobo(req, res, body) {
+  const user = body.user || "";
+  const categoria = body.categoria || "brasil-on";
+  const videos = body.videos || [];
+  const agora = Date.now();
+  const recentes = videos
+    .map(v => ({ id: String(v.code || "").trim(), criado: Number(v.timestamp || 0) * 1000, titulo: String(v.title || "").slice(0, 80) }))
+    .filter(v => /^[A-Za-z0-9_-]{5,15}$/.test(v.id) && v.criado > 0 && agora - v.criado <= TIKTOK_ROBO_IDADE_MAX_MS)
+    .sort((a, b) => b.criado - a.criado);
+  if (!recentes.length) return res.status(200).json({ ok: true, generated: 0, info: "nenhum_video_recente", user, listados: videos.length });
+
+  // Já visto pelo robô, já colado por Roberto, ou já na fila de captura?
+  const ids = recentes.map(v => v.id);
+  const vistos = new Set();
+  const { data: marcas } = await supabase.from("config").select("key").in("key", ids.map(id => INSTAGRAM_ROBO_MARCA + id));
+  (marcas || []).forEach(m => vistos.add(m.key.slice(INSTAGRAM_ROBO_MARCA.length)));
+  // 02/12/2026 — também consulta os arquivos mensais (ver
+  // _comprimirMarcasRoboAntigas): ID comprimido 7+ dias atrás nunca pode
+  // parecer "novo" de novo.
+  (await _marcasArquivadasRobo(INSTAGRAM_ROBO_MARCA)).forEach(id => vistos.add(id));
+  const { data: jaPosts } = await supabase.from("posts").select("metrics").or(ids.map(id => `metrics->>fonte_link_manual.ilike.*${id}*`).join(",")).limit(50);
+  (jaPosts || []).forEach(p => { const l = String(p?.metrics?.fonte_link_manual || ""); ids.forEach(id => { if (l.includes(id)) vistos.add(id); }); });
+  const { data: jobs } = await supabase.from("config").select("value").like("key", `${LINK_JOB_PREFIX}%`).limit(200);
+  (jobs || []).forEach(j => { ids.forEach(id => { if (String(j.value || "").includes(id)) vistos.add(id); }); });
+
+  const novos = recentes.filter(v => !vistos.has(v.id));
+  if (body.dry === "1" || body.dry === true) return res.status(200).json({ ok: true, dry: true, user, listados: videos.length, recentes: recentes.length, novos });
+  const criados = [];
+  for (const v of novos) {
+    const link = `https://www.instagram.com/p/${v.id}/`;
+    try {
+      await supabase.from("config").insert({ key: INSTAGRAM_ROBO_MARCA + v.id, value: new Date().toISOString() });
+      criados.push({ id: v.id, job_key: await _criarLinkJob(link, categoria, { video_only: true }), titulo: v.titulo });
+    } catch (_) {}
+  }
+  if (criados.length) {
+    await dispararReelsWorkflowAgora();
+    await log("info", `[instagram-robo] @${user}: ${criados.length} vídeo(s) novo(s) enviados pra captura (categoria: ${categoria})`);
+  }
+  return res.status(200).json({ ok: true, generated: criados.length, user, listados: videos.length, recentes: recentes.length, criados });
+}
+
+// 02/12/2026 — compressão periódica, sem perda de informação, das marcas
+// de dedup dos robôs de TikTok/Instagram (TIKTOK_ROBO_TT__*/
+// INSTAGRAM_ROBO_IG__*). Pedido explícito de Roberto, após o incidente
+// real de 01/12/2026 (Supabase Nano saturado — a tabela `config` chegou a
+// 14.845 linhas, boa parte marcas permanentes acumulando 1 linha por
+// vídeo descoberto, pra sempre, sem nenhuma limpeza): "Tem de haver uma
+// maneira de a cada periodo de X DIAS o sistema comprimir isso... voce
+// que é o responsável técnico por garantir minhas necessidades." E,
+// repetido mid-turn no mesmo incidente, como prioridade absoluta: "nao
+// posso perder informacoes, nem perder materias publicadas no portal,
+// isso é sua prioridade."
+//
+// Por isso NUNCA deleta uma marca sem antes escrever (e CONFIRMAR, com
+// uma releitura real) o mesmo ID num arquivo mensal — e só comprime, não
+// deleta, quem já tem 7+ dias (margem de segurança enorme: a única janela
+// em que uma marca precisa mesmo ser consultada de novo é de até 3h,
+// TIKTOK_ROBO_IDADE_MAX_MS, porque só vídeo com <3h de idade entra no
+// filtro `recentes` dos dois robôs acima — depois disso o ID nunca mais
+// aparece numa lista pra ser comparado contra `vistos`). Confirmado por
+// leitura de código que o campo `value` (timestamp ISO) destas marcas
+// NUNCA é lido por nenhuma checagem de dedup — só a KEY importa
+// (`.select("key")` nos dois robôs) — logo comprimir sem preservar o
+// timestamp exato de cada ID não perde nenhuma funcionalidade real, só
+// a granularidade (que nunca foi usada).
+//
+// ❌ NUNCA trocar isto por um .upsert(...,{onConflict:"key"}) no arquivo
+//    mensal — a coluna `key` de `config` não tem constraint unique real
+//    (bug já documentado dezenas de vezes neste projeto). Sempre
+//    select-then-update-or-insert.
+const ROBO_ARQUIVO_SUFIXO = "_ARQUIVO__"; // TIKTOK_ROBO_TT__ -> TIKTOK_ROBO_TT_ARQUIVO__2026-12
+const ROBO_COMPRESSAO_IDADE_MIN_MS = 7 * 24 * 3600 * 1000; // só comprime marca com 7+ dias
+
+function _roboPrefixoArquivo(prefixoMarca) {
+  return prefixoMarca.replace(/__$/, ROBO_ARQUIVO_SUFIXO);
+}
+
+// Lida pelos dois robôs ANTES de decidir "já visto" — soma ao Set os IDs
+// já arquivados (compactados), além dos que ainda estão como marca
+// individual. Sem isto, comprimir uma marca abriria uma janela real de
+// recaptura — o que violaria a regra intocável de Roberto ("nao pode
+// capturar nada repetido").
+async function _marcasArquivadasRobo(prefixoMarca) {
+  const prefixoArquivo = _roboPrefixoArquivo(prefixoMarca);
+  const vistos = new Set();
+  try {
+    const { data } = await supabase.from("config").select("value").like("key", `${prefixoArquivo}%`).limit(500);
+    (data || []).forEach(row => {
+      try {
+        const arr = JSON.parse(row.value || "[]");
+        if (Array.isArray(arr)) arr.forEach(id => vistos.add(String(id)));
+      } catch (_) {}
+    });
+  } catch (_) {}
+  return vistos;
+}
+
+async function _comprimirMarcasRoboAntigas(prefixoMarca) {
+  const prefixoArquivo = _roboPrefixoArquivo(prefixoMarca);
+  const agora = Date.now();
+  const limite = agora - ROBO_COMPRESSAO_IDADE_MIN_MS;
+
+  // 1) Lê TODAS as marcas individuais deste robô, paginando — nunca
+  // confiar num único .select sem .range(), o PostgREST trunca em 1000
+  // silenciosamente sem isso (bug já documentado neste projeto).
+  const todas = [];
+  const PAGE = 1000;
+  for (let from = 0; from < 2000000; from += PAGE) {
+    const { data, error } = await supabase
+      .from("config")
+      .select("key,value")
+      .like("key", `${prefixoMarca}%`)
+      .not("key", "like", `${prefixoArquivo}%`)
+      .range(from, from + PAGE - 1);
+    if (error) return { prefixo: prefixoMarca, erro: error.message };
+    if (!data || !data.length) break;
+    todas.push(...data);
+    if (data.length < PAGE) break;
+  }
+
+  // 2) Separa só as "velhas o suficiente pra comprimir" — valor
+  // corrompido/ausente trata como "agora" (não comprime ainda, fica pra
+  // a próxima rodada automaticamente, nunca perde o ID por isso).
+  const candidatas = [];
+  for (const row of todas) {
+    const ts = Date.parse(row.value || "");
+    const quando = Number.isFinite(ts) ? ts : agora;
+    if (quando <= limite) candidatas.push({ key: row.key, id: row.key.slice(prefixoMarca.length), quando });
+  }
+  if (!candidatas.length) return { prefixo: prefixoMarca, total: todas.length, candidatas: 0, comprimidas: 0, meses: [] };
+
+  // 3) Agrupa por mês (YYYY-MM, UTC) pra virar 1 linha de arquivo por mês.
+  const porMes = new Map();
+  for (const c of candidatas) {
+    const mes = new Date(c.quando).toISOString().slice(0, 7);
+    if (!porMes.has(mes)) porMes.set(mes, []);
+    porMes.get(mes).push(c);
+  }
+
+  const relatorioMeses = [];
+  const chavesParaApagar = [];
+  for (const [mes, itens] of porMes) {
+    const chaveArquivo = `${prefixoArquivo}${mes}`;
+    const { data: existenteRows, error: errLer } = await supabase
+      .from("config").select("value").eq("key", chaveArquivo).limit(1);
+    if (errLer) { relatorioMeses.push({ mes, erro: errLer.message, comprimidos: 0 }); continue; }
+    const existente = existenteRows && existenteRows[0];
+
+    let idsExistentes = [];
+    let parseFalhou = false;
+    if (existente && existente.value) {
+      try {
+        const parsed = JSON.parse(existente.value);
+        if (Array.isArray(parsed)) idsExistentes = parsed;
+        else parseFalhou = true;
+      } catch (_) { parseFalhou = true; }
+    }
+    if (parseFalhou) {
+      // Nunca arrisca sobrescrever um arquivo existente que não conseguimos
+      // interpretar — melhor deixar este mês de fora da compressão agora
+      // (marcas individuais continuam intactas, nada se perde) do que
+      // arriscar substituir dado real por engano.
+      relatorioMeses.push({ mes, erro: "arquivo_existente_ilegivel_preservado", comprimidos: 0 });
+      continue;
+    }
+
+    const idsNovos = itens.map(i => i.id);
+    const idsFinal = Array.from(new Set([...idsExistentes, ...idsNovos]));
+    const valorFinal = JSON.stringify(idsFinal);
+
+    let errEscrita;
+    if (existente) ({ error: errEscrita } = await supabase.from("config").update({ value: valorFinal }).eq("key", chaveArquivo));
+    else ({ error: errEscrita } = await supabase.from("config").insert({ key: chaveArquivo, value: valorFinal }));
+    if (errEscrita) { relatorioMeses.push({ mes, erro: errEscrita.message, comprimidos: 0 }); continue; }
+
+    // 4) CONFIRMA de verdade (releitura real) que a escrita pegou e contém
+    // todos os IDs novos antes de apagar qualquer marca individual — a
+    // ordem escrever+confirmar→apagar nunca pode se inverter.
+    const { data: confirma } = await supabase.from("config").select("value").eq("key", chaveArquivo).limit(1);
+    let idsConfirmados = [];
+    try { idsConfirmados = JSON.parse((confirma && confirma[0] && confirma[0].value) || "[]"); } catch (_) {}
+    const todosConfirmados = idsNovos.every(id => idsConfirmados.includes(id));
+    if (!todosConfirmados) {
+      relatorioMeses.push({ mes, erro: "confirmacao_pos_escrita_falhou_nada_apagado", comprimidos: 0 });
+      continue; // marcas individuais deste mês continuam intactas, nada apagado
+    }
+
+    relatorioMeses.push({ mes, comprimidos: itens.length });
+    chavesParaApagar.push(...itens.map(i => i.key));
+  }
+
+  // 5) Só agora apaga as marcas individuais já confirmadas arquivadas, em
+  // lotes pequenos (CHUNK=200 — bem abaixo do limite de URL já documentado
+  // neste projeto pra DELETE .in() com muitas chaves).
+  let apagadas = 0;
+  const CHUNK = 200;
+  for (let i = 0; i < chavesParaApagar.length; i += CHUNK) {
+    const chunk = chavesParaApagar.slice(i, i + CHUNK);
+    const { error } = await supabase.from("config").delete().in("key", chunk);
+    if (!error) apagadas += chunk.length;
+  }
+
+  return { prefixo: prefixoMarca, total: todas.length, candidatas: candidatas.length, comprimidas: apagadas, meses: relatorioMeses };
+}
+
+async function handleComprimirRobosAntigo(req, res) {
+  const [tiktok, instagram] = await Promise.all([
+    _comprimirMarcasRoboAntigas(TIKTOK_ROBO_MARCA),
+    _comprimirMarcasRoboAntigas(INSTAGRAM_ROBO_MARCA)
+  ]);
+  const erro = [tiktok, instagram].some(r => r.erro || (r.meses || []).some(m => m.erro));
+  await log("info", `[compressao-robos] TikTok: ${tiktok.comprimidas || 0} marcas comprimidas (de ${tiktok.total || 0}). Instagram: ${instagram.comprimidas || 0} (de ${instagram.total || 0}).`);
+  return res.status(200).json({ ok: !erro, tiktok, instagram });
 }
 
 async function handleLinkJobFalhou(req, res, body) {
@@ -838,9 +1127,22 @@ async function handleLinkManual(req, res, body) {
   // metrics (ver abaixo) e handleApprovePortal (api/manage.js) bloqueia
   // ele de virar matéria publicada pra sempre, mesmo que alguém aprove
   // por engano na fila normal.
+  // 30/11/2026 — distingue submissão manual de Roberto (prioridade real na
+  // montagem do Reel, bypassa a pausa noturna) de descoberta automática dos
+  // robôs (TikTok/Instagram — nunca prioridade, respeita a pausa). SEM
+  // jobKey, esta é sempre uma chamada síncrona e direta do admin (Roberto
+  // usando "Reescrita por Link" agora, com ou sem jobKey nenhum criado antes
+  // — nunca o robô, que sempre passa por um LINK_JOB). COM jobKey, só é
+  // manual se o próprio job foi criado com origem:"manual" (ver
+  // _filaAutomaticaSocial acima — nunca setado pelos robôs em _criarLinkJob).
   let jobVideoOnly = false;
+  let jobOrigemManual = !jobKey;
   if (jobKey) {
-    try { jobVideoOnly = !!(await _lerLinkJob(jobKey))?.video_only; } catch (_) {}
+    try {
+      const jobData = await _lerLinkJob(jobKey);
+      jobVideoOnly = !!jobData?.video_only;
+      jobOrigemManual = jobData?.origem === "manual";
+    } catch (_) {}
   }
   if (jobVideoOnly && !videoHospedado) {
     return res.status(422).json({ ok: false, error: "video_only: nenhum video capturado para esta fonte — nada foi criado no portal." });
@@ -863,7 +1165,11 @@ async function handleLinkManual(req, res, body) {
   // Instagram/YouTube/TikTok; enfileirar um link de site comum lá cairia no
   // branch do YouTube por engano e falharia de outro jeito, sem ganho real.
   async function _filaAutomaticaSocial(infoExtra) {
-    const key = await _criarLinkJob(link, categoria);
+    // 20/11/2026 — origem:"manual" é o que faz handleLinkJobsPendentes
+    // entregar este pedido ao runner mesmo durante a pausa 00h-06h BRT —
+    // nunca setado pelo robô de TikTok/Instagram (autoMetropolesTiktok/
+    // autoInstagramRobo chamam _criarLinkJob direto, sem essa flag).
+    const key = await _criarLinkJob(link, categoria, { origem: "manual" });
     await dispararReelsWorkflowAgora();
     return res.status(200).json({ ok: true, queued: true, job_key: key, info: infoExtra });
   }
@@ -931,8 +1237,24 @@ async function handleLinkManual(req, res, body) {
     }
     return res.status(502).json({ ok: false, error: "falha na reescrita: " + (e?.message || e) });
   }
-  content.categoria = categoria;
-  content.subcategoria = SUBCAT[categoria] || "Geral";
+  // 19/11/2026 — Roberto, furioso, com prints reais do admin: conteúdo
+  // descoberto pelo robô de TikTok saía SEMPRE com a categoria da conta de
+  // origem (TIKTOK_ROBO_CONTAS — ex: @reinaldogottino sempre "esportes"),
+  // mesmo quando o vídeo não tinha nada a ver com esporte. Confirmado real
+  // no banco: "Criança de 7 anos é esquecida dentro de avião" e "Capivara
+  // é resgatada..." (os dois com fonte_link_manual batendo com o perfil
+  // @reinaldogottino) foram publicados como esportes/Futebol — `categoria`
+  // aqui era sempre o palpite por conta, nunca o assunto real do vídeo.
+  // Fix: BRASILON_KERNEL agora pede CATEGORIA real (ver core/ai_portal.js)
+  // — pro conteúdo descoberto pelo robô (jobVideoOnly — nenhuma escolha
+  // humana envolvida), usa a classificação real da IA, que já leu o texto/
+  // legenda de verdade; só cai pro palpite da conta se a IA não devolver
+  // nada válido. Submissão MANUAL de Roberto (sem jobVideoOnly — ele
+  // escolheu a categoria de propósito no admin) continua respeitando a
+  // escolha dele sem exceção — nunca "corrigida" por baixo dele.
+  const categoriaIa = remapCat(content).categoria;
+  content.categoria = (jobVideoOnly && CATS.has(categoriaIa)) ? categoriaIa : categoria;
+  content.subcategoria = SUBCAT[content.categoria] || "Geral";
   const erros = validarBrasilOn(content);
   if (erros.length) {
     if (social && !jobKey) {
@@ -955,7 +1277,14 @@ async function handleLinkManual(req, res, body) {
     titulo, conteudo: content.corpo,
     comentario_fixado, imagem: img || null, hash,
     status: "pendente", approved: false, publish_method: "link_manual",
-    user_tags: JSON.stringify([categoria]), subcategoria: content.subcategoria,
+    // 19/11/2026 — mesmo fix de categoria acima: user_tags precisa refletir
+    // content.categoria (o valor FINAL já resolvido, possivelmente corrigido
+    // pela IA), nunca a variável `categoria` original (palpite por conta) —
+    // sem isso, o post ficava arquivado sob a categoria errada mesmo com
+    // subcategoria/content.categoria já certos, já que user_tags é o campo
+    // real que decide onde a matéria aparece no site (ver histórico do
+    // projeto: "a posse real de um post é user_tags, não publish_method").
+    user_tags: JSON.stringify([content.categoria]), subcategoria: content.subcategoria,
     subcategoria_slug: slugify(content.subcategoria), collaborators: "[]",
     tipo_conteudo: "padrao",
     metrics: { foco_keyword: content.foco_keyword || "", meta_title: metaTitle, fonte_link_manual: link, ...(jobVideoOnly ? { video_only: true } : {}) },
@@ -980,7 +1309,7 @@ async function handleLinkManual(req, res, body) {
       if (!video && ehGlobo(link)) video = await descobrirVideoGlobo(link);
       if (!video) video = await descobrirVideoGenerico(link);
     }
-    const enfileirado = await enfileirarReelSeHouver(data.id, video, "link_manual");
+    const enfileirado = await enfileirarReelSeHouver(data.id, video, "link_manual", { prioridade: jobOrigemManual });
     if (enfileirado) videoDetectado = video.kind;
   } catch (_) {}
 
@@ -1023,7 +1352,7 @@ async function autoMaterias(req, res, rec) {
   const MAX_DIA = 80;
   const hoje = await contarHoje();
   if (hoje >= MAX_DIA) return res.status(200).json({ status: "limite_diario_atingido", limite: MAX_DIA, hoje, generated: 0 });
-  if (pausaNoturnaAtiva()) return res.status(200).json({ status: "pausado_madrugada", janela: "06h-00h BRT", tipo: "materias", generated: 0 });
+  if (pausaNoturnaAtiva()) return res.status(200).json({ status: "pausado_madrugada", janela: "06h-17h BRT", tipo: "materias", generated: 0 });
   const cotaOvc = await cotaOvcDisponivel("portal");
   if (!cotaOvc.ok) return res.status(200).json({ status: "limite_diario_atingido", tipo: "materias", ...cotaOvc, generated: 0 });
   const cat = CATS.has(String(body.categoria || "").toLowerCase()) ? String(body.categoria).toLowerCase() : PRIORIDADE[Math.floor(Math.random() * PRIORIDADE.length)];
@@ -1149,7 +1478,7 @@ async function autoFutebolCurtinhas(req, res, rec) {
   if (hojeEsportes >= limiteEsportes) {
     return res.status(200).json({ status: "limite_diario_atingido", tipo: "futebol_jornal", limite: limiteEsportes, hoje: hojeEsportes, generated: 0 });
   }
-  if (pausaNoturnaAtiva()) return res.status(200).json({ status: "pausado_madrugada", janela: "06h-00h BRT", tipo: "esportes_radar", generated: 0 });
+  if (pausaNoturnaAtiva()) return res.status(200).json({ status: "pausado_madrugada", janela: "06h-17h BRT", tipo: "esportes_radar", generated: 0 });
   const cotaOvc = await cotaOvcDisponivel("esportes_radar");
   if (!cotaOvc.ok) return res.status(200).json({ status: "limite_diario_atingido", tipo: "futebol_jornal", ...cotaOvc, generated: 0 });
   const FUTEBOL_KW = [
@@ -1339,7 +1668,7 @@ async function autoOutrosEsportesCurtinhas(req, res, rec) {
   if (hojeEsportes >= limiteEsportes) {
     return res.status(200).json({ status: "limite_diario_atingido", tipo: "outros_esportes_jornal", limite: limiteEsportes, hoje: hojeEsportes, generated: 0 });
   }
-  if (pausaNoturnaAtiva()) return res.status(200).json({ status: "pausado_madrugada", janela: "06h-00h BRT", tipo: "esportes_radar", generated: 0 });
+  if (pausaNoturnaAtiva()) return res.status(200).json({ status: "pausado_madrugada", janela: "06h-17h BRT", tipo: "esportes_radar", generated: 0 });
   const cotaOvc = await cotaOvcDisponivel("esportes_radar");
   if (!cotaOvc.ok) return res.status(200).json({ status: "limite_diario_atingido", tipo: "outros_esportes_jornal", ...cotaOvc, generated: 0 });
   const esportes = await getNewsByCategoria("esportes");
@@ -1503,12 +1832,16 @@ const REELS_TEMPLATE_VERSION_BRASILON = "ovc-reels-2026-09-v2";
 // ainda cobre). Isso não elimina o tempo real de download+ffmpeg+upload pro
 // Meta (física real, não dá pra ser instantâneo), mas corta fora a espera
 // de até 15min que era pura fila, não processamento.
-async function dispararReelsWorkflowAgora() {
+async function dispararReelsWorkflowAgora(opts) {
   try {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 5000);
+    // 30/11/2026 — opts.prioridade repassado até aqui (ver enfileirarReelSeHouver):
+    // dispara o workflow já no grupo "-prioridade", que bypassa a pausa noturna
+    // 00h-06h BRT pra captura/render genuinamente manual de Roberto.
+    const qs = opts?.prioridade ? "&prioridade=1" : "";
     await fetch(
-      "https://www.ovalorcapital.com.br/api/manage?action=dispatch_reels_workflow&pass=ovc-admin-2026-secreto",
+      `https://www.ovalorcapital.com.br/api/manage?action=dispatch_reels_workflow&pass=ovc-admin-2026-secreto${qs}`,
       { signal: controller.signal }
     );
     clearTimeout(timeoutId);
@@ -1517,7 +1850,7 @@ async function dispararReelsWorkflowAgora() {
   }
 }
 
-async function enfileirarReelSeHouver(postId, video, logLabel) {
+async function enfileirarReelSeHouver(postId, video, logLabel, opts = {}) {
   if (!video) return false;
   try {
     let sourceUrl = null;
@@ -1537,31 +1870,50 @@ async function enfileirarReelSeHouver(postId, video, logLabel) {
     }
     const { data: postAtual } = await supabase.from("posts").select("metrics").eq("id", postId).maybeSingle();
     const metricsAtual = (postAtual && typeof postAtual.metrics === "object" && postAtual.metrics) || {};
-    // 10/11/2026 — Roberto: "não quero mais nada montado automaticamente...
-    // a captura continua sem parar... mas SEM MONTAGEM AUTOMATICA, TUDO DEVE
-    // IR CRU PARA O SISTEMA". Antes, qualquer vídeo capturado aqui (Bacci
-    // automático ou link manual) entrava direto em status:"pending" e
-    // disparava o workflow de montagem na hora. Agora fica em "captured" —
-    // vídeo cru salvo, visível no admin, nunca escolhido sozinho pelo
-    // seletor de handleReelsRenderJob (api/manage.js). Só vira "pending" de
-    // verdade quando Roberto abre o editor e clica em "Aplicar e remontar"
-    // (handleReelsSetLayout).
+    // 30/11/2026 — Roberto reverteu explicitamente o pedido de 10/11/2026
+    // (ver histórico git — "não quero mais nada montado automaticamente"):
+    // "eu quero que os videos ja venham montados no padrao default que
+    // mandei voce gerar. ele precisa vir aqui ja montado!!!!!!!!!! quando eu
+    // clicar pra editar, abre todo o editor com todas as funcionalidades."
+    // Volta a entrar direto em status:"pending" (escolhido por
+    // handleReelsRenderJob no próximo disparo do workflow, já montado com o
+    // template padrão de verdade — moldura dourada, header maior, manchete
+    // default, rodapé) + dispara o workflow na hora, em vez de esperar
+    // Roberto abrir o editor e clicar em "Aplicar e remontar". O editor
+    // continua 100% funcional pra quem quiser customizar depois
+    // (handleReelsSetLayout, chamado por reels_set_layout, inalterado).
+    // 30/11/2026 — 🔴 causa raiz real confirmada com dado de produção: 5 posts
+    // reais (link_manual, origem:"manual" — handleLinkJobsPendentes só deixa
+    // passar job manual durante a pausa, então o fato de terem sido
+    // processados ÀS 01h40-01h55 BRT já confirma que vieram de submissão
+    // direta de Roberto) ficaram status:"pending" sem avançar — porque o
+    // dispatch acima sempre ia em modo "plain", e handleReelsRenderJob só
+    // abre exceção à pausaNoturnaAtiva() quando a requisição chega com
+    // prioridade:true (soPrioridadeGate), nunca checando origem do job.
+    // Roberto, 19/11 e 20/11/2026, duas vezes: "A PAUSA DO SISTEMA NAO DEVE
+    // INTERFERIR ACOES MANUAIS COMO ESTAS". opts.prioridade (setado pelo
+    // caller só quando é genuinamente submissão direta dele, nunca pro robô
+    // de TikTok/Instagram/Bacci) grava priority_at — exigido por
+    // handleReelsRenderJob (`soPrioridade && !(template.priority_at...)`) —
+    // e dispara já em modo prioridade.
     const metrics = {
       ...metricsAtual,
       instagram_reel_template: {
         version: REELS_TEMPLATE_VERSION_BRASILON,
-        status: "captured",
+        status: "pending",
         source_url: sourceUrl,
         source_kind: video.kind,
         queued_at: new Date().toISOString(),
         attempts: 0,
-        portal_hidden: true
+        portal_hidden: true,
+        ...(opts.prioridade ? { priority_at: new Date().toISOString() } : {})
       }
     };
     const patch = { metrics, updated_at: new Date().toISOString() };
     if (videoUrlPortal) patch.video_url = videoUrlPortal;
     await supabase.from("posts").update(patch).eq("id", postId);
-    await log("info", `[${logLabel}] vídeo (${video.kind}) capturado cru, aguardando montagem manual — post ${postId}`);
+    await dispararReelsWorkflowAgora(opts.prioridade ? { prioridade: "1" } : undefined);
+    await log("info", `[${logLabel}] vídeo (${video.kind}) capturado, na fila pra montagem automática${opts.prioridade ? " (prioridade)" : ""} — post ${postId}`);
     return true;
   } catch (_) {
     // best-effort — nunca afeta a matéria já publicada
@@ -1865,7 +2217,7 @@ async function autoBrasilOn(req, res, rec) {
   const isCronTrigger = req.method === "GET" && req.query?.pass === CRON_TOKEN;
   const body = isCronTrigger ? { ...req.query } : (req.body || {});
   const count = Math.min(parseInt(body.count) || 2, 4);
-  if (pausaNoturnaAtiva()) return res.status(200).json({ status: "pausado_madrugada", janela: "06h-00h BRT", tipo: "brasilon", generated: 0 });
+  if (pausaNoturnaAtiva()) return res.status(200).json({ status: "pausado_madrugada", janela: "06h-17h BRT", tipo: "brasilon", generated: 0 });
   const cotaOvc = await cotaOvcDisponivel("brasilon");
   if (!cotaOvc.ok) return res.status(200).json({ status: "limite_diario_atingido", tipo: "brasilon", ...cotaOvc, generated: 0 });
   // 20/09/2026 — Roberto: "a essa hora da madrugada não vai ter nada
@@ -2001,7 +2353,7 @@ async function autoJovempanPolitica(req, res, rec) {
   const start = Date.now();
   const body = req.body || {};
   const count = Math.min(parseInt(body.count) || 2, 4);
-  if (pausaNoturnaAtiva()) return res.status(200).json({ status: "pausado_madrugada", janela: "06h-00h BRT", tipo: "jovempan_politica", generated: 0 });
+  if (pausaNoturnaAtiva()) return res.status(200).json({ status: "pausado_madrugada", janela: "06h-17h BRT", tipo: "jovempan_politica", generated: 0 });
   const cotaOvc = await cotaOvcDisponivel("jovempan_politica");
   if (!cotaOvc.ok) return res.status(200).json({ status: "limite_diario_atingido", tipo: "jovempan_politica", ...cotaOvc, generated: 0 });
   const candidatos = await buscarCandidatosJovempanPolitica();
@@ -2101,7 +2453,7 @@ async function autoInternacional(req, res, rec) {
   const start = Date.now();
   const body = req.body || {};
   const count = Math.min(parseInt(body.count) || 2, 4);
-  if (pausaNoturnaAtiva()) return res.status(200).json({ status: "pausado_madrugada", janela: "06h-00h BRT", tipo: "internacional", generated: 0 });
+  if (pausaNoturnaAtiva()) return res.status(200).json({ status: "pausado_madrugada", janela: "06h-17h BRT", tipo: "internacional", generated: 0 });
   const cotaOvc = await cotaOvcDisponivel("internacional");
   if (!cotaOvc.ok) return res.status(200).json({ status: "limite_diario_atingido", tipo: "internacional", ...cotaOvc, generated: 0 });
   const candidatos = await buscarCandidatosInternacional();
@@ -2201,7 +2553,7 @@ async function autoEconomia(req, res, rec) {
   const start = Date.now();
   const body = req.body || {};
   const count = Math.min(parseInt(body.count) || 2, 4);
-  if (pausaNoturnaAtiva()) return res.status(200).json({ status: "pausado_madrugada", janela: "06h-00h BRT", tipo: "economia_mercado", generated: 0 });
+  if (pausaNoturnaAtiva()) return res.status(200).json({ status: "pausado_madrugada", janela: "06h-17h BRT", tipo: "economia_mercado", generated: 0 });
   const cotaOvc = await cotaOvcDisponivel("economia_mercado");
   if (!cotaOvc.ok) return res.status(200).json({ status: "limite_diario_atingido", tipo: "economia_mercado", ...cotaOvc, generated: 0 });
   const candidatos = await buscarCandidatosEconomia();
@@ -2302,7 +2654,7 @@ async function autoFofocas(req, res, rec) {
   const start = Date.now();
   const body = req.body || {};
   const count = Math.min(parseInt(body.count) || 2, 4);
-  if (pausaNoturnaAtiva()) return res.status(200).json({ status: "pausado_madrugada", janela: "06h-00h BRT", tipo: "fofocas", generated: 0 });
+  if (pausaNoturnaAtiva()) return res.status(200).json({ status: "pausado_madrugada", janela: "06h-17h BRT", tipo: "fofocas", generated: 0 });
   const cotaOvc = await cotaOvcDisponivel("fofocas");
   if (!cotaOvc.ok) return res.status(200).json({ status: "limite_diario_atingido", tipo: "fofocas", ...cotaOvc, generated: 0 });
   const candidatos = await buscarCandidatosFofocas();
@@ -2437,6 +2789,16 @@ export default async function handler(req, res) {
   if (body.action === "link_captura_conta") return handleLinkCapturaConta(req, res, body);
   if (body.action === "link_captura_sessao") return handleLinkCapturaSessao(req, res, body);
   if (body.action === "metropoles_tiktok_registrar") return handleMetropolesTiktokRegistrar(req, res, body);
+  if (body.action === "instagram_robo_registrar") return handleInstagramRoboRegistrar(req, res, body);
+  // 02/12/2026 — ver comentário completo em cima de
+  // _comprimirMarcasRoboAntigas. Só acessível via cron da Vercel
+  // (isCronTrigger já exige req.query.pass === CRON_TOKEN pra body.action
+  // chegar aqui vindo de GET) ou POST com o mesmo pass — maintenance job,
+  // nunca gerado por usuário/automação externa.
+  if (body.action === "comprimir_robos_antigo") {
+    if (String(req.query?.pass || body?.pass || "") !== CRON_TOKEN) return res.status(401).json({ ok: false, error: "unauthorized" });
+    return handleComprimirRobosAntigo(req, res);
+  }
   if (req.method !== "POST" && !isCronTrigger) return res.status(200).json({ status: "ready", message: "Funil editorial OVC ativo, aguardando POST controlado." });
   const override = body.override_pause === "OVC_TESTE_EDITORIAL";
   if (!(await automacaoAtiva())) return res.status(200).json({ status: "pipeline_pausado", message: "AUTOMATION=off. Nenhum conteudo foi gerado.", generated: 0 });

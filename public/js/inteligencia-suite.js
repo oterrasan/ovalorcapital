@@ -239,7 +239,12 @@
   async function askAi(prompt){
     const fallback = localAnswer(prompt);
     try {
-      const res = await fetch('/api/inteligencia', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ tool:'reescrever', text: prompt }) });
+      // 07/12/2026 — Task #15 (auditoria): mandava sempre tool:'reescrever',
+      // mesmo pra pedidos de plano do dia, follow-up de CRM, análise de
+      // documento etc. — nada a ver com "reescrever um texto". Backend
+      // (api/manage.js, action=inteligencia) agora existe de verdade e lê o
+      // mapa certo pra 'assistente-livre' (resposta livre, pronta pra uso).
+      const res = await fetch('/api/inteligencia', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ tool:'assistente-livre', text: prompt }) });
       const data = await res.json();
       if (data.ok && data.result) return data.result;
     } catch (err) { console.warn(err); }

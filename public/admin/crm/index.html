@@ -9,7 +9,24 @@
     <link rel="stylesheet" href="/admin/crm/themes.css" />
   </head>
   <body>
-    <div class="app-shell">
+    <!-- 07/12/2026 — Task #9 (auditoria): esta ferramenta não tinha NENHUMA
+         autenticação, e carregava 500 empresas/contatos reais de um arquivo
+         público sem login. Gate mínimo reaproveitando a mesma senha já usada
+         em /admin/ e /admin/colunista/ — mesmo localStorage key ('ovc_auth'),
+         então quem já está logado no admin principal no mesmo navegador
+         entra aqui direto. O conteúdo real (merlin-loader.js) só é buscado
+         depois disso, via endpoint autenticado — nunca mais arquivo estático
+         público. -->
+    <div id="crmLoginGate" style="position:fixed;inset:0;z-index:999;background:#070808;display:flex;align-items:center;justify-content:center;font-family:Inter,ui-sans-serif,system-ui,sans-serif;">
+      <div style="width:min(360px,90vw);padding:32px;border:1px solid #2b332e;border-radius:10px;background:#101312;">
+        <div style="color:#edf4ef;font-weight:700;font-size:18px;margin-bottom:4px;">Valor Command CRM</div>
+        <div style="color:#9aa79f;font-size:13px;margin-bottom:20px;">Acesso restrito — mesma senha do admin.</div>
+        <input id="crmLoginPass" type="password" placeholder="Senha" autofocus style="width:100%;padding:10px 12px;border-radius:8px;border:1px solid #2b332e;background:#151917;color:#edf4ef;font-size:14px;margin-bottom:10px;box-sizing:border-box;">
+        <div id="crmLoginErr" style="color:#ff6d61;font-size:12px;min-height:16px;margin-bottom:10px;"></div>
+        <button id="crmLoginBtn" style="width:100%;padding:10px;border-radius:8px;border:none;background:#49d5d1;color:#070808;font-weight:700;cursor:pointer;">Entrar</button>
+      </div>
+    </div>
+    <div class="app-shell" id="crmAppShell" style="display:none;">
       <aside class="sidebar" aria-label="Navegacao principal">
         <div class="brand-block">
           <div class="brand-mark">VC</div>
@@ -80,5 +97,42 @@
     <script src="/admin/crm/lucide.min.js"></script>
     <script src="/admin/crm/app.js"></script>
     <script src="/admin/crm/merlin-loader.js"></script>
+    <script>
+      // 07/12/2026 — Task #9 (auditoria). Mesma senha/hash do admin
+      // principal (public/admin/index.html), mesmo localStorage key
+      // ('ovc_auth') — quem já está logado no admin entra aqui direto.
+      (function () {
+        var ADMIN_PASS_HASH = 'f0a2470ce55e8c7a2774e60fde538043d626e0f32f02577ca9f1ce4331f8032b';
+        async function sha256(m) {
+          var b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(m));
+          return Array.from(new Uint8Array(b)).map(function (x) { return x.toString(16).padStart(2, '0'); }).join('');
+        }
+        function unlock(pass) {
+          window.OVC_CRM_TOKEN = pass;
+          document.getElementById('crmLoginGate').style.display = 'none';
+          document.getElementById('crmAppShell').style.display = '';
+          if (typeof window.__ovcCrmStartLoad === 'function') window.__ovcCrmStartLoad();
+        }
+        async function trySaved() {
+          var saved = localStorage.getItem('ovc_auth') || '';
+          if (!saved) return;
+          var hash = await sha256(saved + 'ovc_salt_2026');
+          if (hash === ADMIN_PASS_HASH) unlock(saved);
+        }
+        async function submit() {
+          var pass = document.getElementById('crmLoginPass').value;
+          var hash = await sha256(pass + 'ovc_salt_2026');
+          if (hash === ADMIN_PASS_HASH) {
+            localStorage.setItem('ovc_auth', pass);
+            unlock(pass);
+          } else {
+            document.getElementById('crmLoginErr').textContent = 'Senha incorreta.';
+          }
+        }
+        document.getElementById('crmLoginBtn').addEventListener('click', submit);
+        document.getElementById('crmLoginPass').addEventListener('keydown', function (e) { if (e.key === 'Enter') submit(); });
+        trySaved();
+      })();
+    </script>
   </body>
 </html>

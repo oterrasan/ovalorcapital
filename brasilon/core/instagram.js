@@ -25,7 +25,15 @@ const USERNAME = "obrasilon";
 // HTTP 200 sem nenhuma rejeição — não existe esse teto. Revertido pros 4
 // nomes originais (os mesmos que já rodaram em produção, 03→26/09/2026,
 // sem nenhum problema).
-const DEFAULT_COLLABORATORS = ["oterrasan", "souabetaferreira", "adriana.ferreirasp", "amichelefroes"];
+// 07/12/2026 — Roberto: "remova as colabs automáticas com aceite do meu
+// perfil, o @oterrasan, tanto do brasilon quanto do ovalorcapital. Deixe
+// eles produzirem os conteúdos sem as colabs por enquanto, SOMENTE
+// MANTENHA AS COLABS para COLUNISTAS." @oterrasan removido desta lista —
+// nenhum post do Brasil ON (feed ou Reel) convida/marca ele mais. Brasil
+// ON não tem categoria de colunista própria, então não há exceção a
+// preservar aqui (diferente do OVC, que mantém collaboratorForColunista
+// intocada em core/instagram.js, raiz).
+const DEFAULT_COLLABORATORS = ["souabetaferreira", "adriana.ferreirasp", "amichelefroes"];
 // 12/11/2026 (1ª rodada, ERRADA — corrigida no mesmo dia) — tirei o
 // oterrasan desta lista achando que devia auto-aceitar SEMPRE (feed e
 // reel). Roberto corrigiu com força: feed do Brasil ON (e do OVC) NUNCA

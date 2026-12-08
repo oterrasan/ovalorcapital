@@ -19,10 +19,15 @@ const BASE = "https://graph.facebook.com/v25.0";
 // API real pra confirmar com fato, não suposição: criei um container de
 // teste (nunca publicado) com os 5 nomes — resposta real da Meta:
 // HTTP 200, {"id":"18609624772065987"}. Sem rejeição nenhuma. O teto de
-// 3 não existe de verdade, pelo menos pra esta conta/config. Os 5:
-// oterrasan, souabetaferreira, adriana.ferreirasp, amichelefroes,
-// obrasilon.
-const REEL_COLLABORATORS = ["oterrasan", "souabetaferreira", "adriana.ferreirasp", "amichelefroes", "obrasilon"];
+// 3 não existe de verdade, pelo menos pra esta conta/config.
+// 07/12/2026 — Roberto: "remova as colabs automáticas com aceite do meu
+// perfil, o @oterrasan, tanto do brasilon quanto do ovalorcapital. Deixe
+// eles produzirem os conteúdos sem as colabs por enquanto, SOMENTE
+// MANTENHA AS COLABS para COLUNISTAS." @oterrasan removido desta lista —
+// nenhum Reel comum convida/marca ele mais (Reels não têm mecanismo de
+// colunista, só o feed tem, ver collaboratorForColunista). Os 4
+// restantes continuam tagueados normalmente.
+const REEL_COLLABORATORS = ["souabetaferreira", "adriana.ferreirasp", "amichelefroes", "obrasilon"];
 const COLLAB_POR_ASSUNTO = {
   politica: "oterrasan",
   economia: "adriana.ferreirasp",
@@ -88,6 +93,17 @@ export function collaboratorForFeedPost(post) {
 // ganha de uma regra genérica por assunto) — ver os 2 pontos que
 // chamam as duas em api/manage.js.
 export function collaboratorForSubject(post) {
+  // 07/12/2026 — Roberto: "remova as colabs automáticas com aceite do meu
+  // perfil, o @oterrasan, tanto do brasilon quanto do ovalorcapital. Deixe
+  // eles produzirem os conteúdos sem as colabs por enquanto, SOMENTE
+  // MANTENHA AS COLABS para COLUNISTAS." Zero colaborador por assunto
+  // (política/economia/finanças/polícia) — mesmo padrão já usado em
+  // collaboratorForFeedPost (01/10/2026, ver acima). collaboratorForColunista
+  // (crédito ao autor de uma coluna pessoal) continua intocada — é a única
+  // exceção que ele pediu pra manter. É só remover o "return null" abaixo
+  // pra reativar esta regra, se ele pedir de volta.
+  return null;
+  /*
   if (!post) return null;
   let tags = [];
   if (Array.isArray(post.user_tags)) tags = post.user_tags;
@@ -99,6 +115,7 @@ export function collaboratorForSubject(post) {
     if (POLICIA_KW.some(kw => texto.includes(kw))) return "oterrasan";
   }
   return null;
+  */
 }
 
 // 16/11/2026 — Roberto: "coloque COLABS automáticas quando conteúdos forem
@@ -110,27 +127,55 @@ export function collaboratorForSubject(post) {
 // Só handles que Roberto confirmou de verdade — nunca adivinhado.
 // flavio-breghiroli: confirmado por print do perfil real (verificado) em
 // 16/11/2026 — @com.flavio.breghiroli.garcia.
+// aline-penedo-garcia: confirmado por print do perfil real (verificado,
+// 122 mil seguidores) em 23/11/2026 — @alinepenedogarcia.
 // roberto-terrasan/beta-ferreira/adriana-ferreira/michele-froiz: mesma
 // pessoa dos handles já usados em COLLAB_POR_ASSUNTO/REEL_COLLABORATORS
 // acima.
-// prof-marcos-pizzolatto e taisa-da-fonseca: SEM handle confirmado ainda —
-// ficam de fora até Roberto informar.
+// prof-marcos-pizzolatto: SEM handle confirmado ainda — fica de fora até
+// Roberto informar.
+// 24/11/2026 — taisa-da-fonseca: @taisadafonseca — não precisou perguntar
+// de novo, já estava na própria assinatura de toda coluna dela publicada
+// ("Sociedade Fashionista por @taisadafonseca"), confirmado também por link
+// clicável real (href="https://www.instagram.com/taisadafonseca") num dos
+// posts. Sem conta conectada em ig_accounts — igual Flávio, só recebe a
+// marcação de colaborador e aceita manualmente no próprio Instagram dela,
+// nunca aceite automático (Roberto foi explícito: "O INSTAGRAM DELA SÓ
+// RECEBE COLAB... NAO TEM ACEITE AUTOMATICO").
 const COLUNISTA_INSTAGRAM = {
   "roberto-terrasan": "oterrasan",
   "beta-ferreira": "souabetaferreira",
   "adriana-ferreira": "adriana.ferreirasp",
   "michele-froiz": "amichelefroes",
-  "flavio-breghiroli": "com.flavio.breghiroli.garcia"
+  "flavio-breghiroli": "com.flavio.breghiroli.garcia",
+  "aline-penedo-garcia": "alinepenedogarcia",
+  "taisa-da-fonseca": "taisadafonseca"
 };
 
 // Independente de collaboratorForFeedPost (travada em null desde
 // 01/10/2026, ver comentário acima dela) — crédito ao autor de uma coluna
 // pessoal é uma regra à parte, roda mesmo com o feed-por-assunto desligado.
+// 24/11/2026 — Roberto: "todas as colunas, devem ir para seus colunistas
+// para que aceitem as colabs, eu devo recber no @oterrasan com aceite e
+// curtida automatica e o @brasilon deve aceitar e curtir automaticamente
+// tambem." Toda coluna (post com subcategoria_slug de colunista, mesmo sem
+// handle confirmado — ver COLUNISTA_INSTAGRAM) agora retorna até 3
+// colaboradores: o próprio colunista + @oterrasan + @obrasilon, sempre
+// com a tag "feed_coluna" — que já bypassa NEVER_AUTO_ACCEPT/
+// REEL_ONLY_AUTO_ACCEPT em acceptCollabsForMedia pra qualquer nome. Os
+// dois últimos têm conta real conectada em ig_accounts (token válido),
+// então aceitam+curtem sozinhos; o colunista só aceita automático se
+// também tiver conta conectada — hoje só Flávio/Taísa/Pizzolatto não têm,
+// então continuam manuais pra eles, exatamente como antes.
 export function collaboratorForColunista(post) {
-  if (!post) return null;
+  if (!post) return [];
   const slug = String(post.subcategoria_slug || "").trim().toLowerCase();
-  if (!slug) return null;
-  return COLUNISTA_INSTAGRAM[slug] || null;
+  if (!slug) return [];
+  const autor = COLUNISTA_INSTAGRAM[slug];
+  const nomes = [autor, "oterrasan", "obrasilon"]
+    .filter(Boolean)
+    .map(n => String(n).replace(/^@/, "").toLowerCase());
+  return [...new Set(nomes)];
 }
 
 const DEFAULT_ACCOUNT_USERNAME = "ovalorcapital";
@@ -173,8 +218,9 @@ async function writeLog(level, message) {
   try { await supabase.from("logs").insert({ level, message }); } catch (_) {}
 }
 
-// kind: "reel" → sempre @oterrasan. "feed" → opts.collaborator (dono do
-// assunto, calculado por quem chama com collaboratorForFeedPost) ou nenhum.
+// kind: "reel" → sempre @oterrasan. "feed" → opts.collaborators (array —
+// usado pelas colunas, ver collaboratorForColunista) tem prioridade; sem
+// array, cai pro opts.collaborator único de sempre (assunto/feedPost).
 function collaboratorsFor(publisherUsername, kind, opts = {}) {
   const publisher = String(publisherUsername || "").replace(/^@/, "").toLowerCase();
   // 28/09/2026 — Roberto (teste de alcance): quando a conta que posta NÃO é
@@ -184,8 +230,15 @@ function collaboratorsFor(publisherUsername, kind, opts = {}) {
     return [DEFAULT_ACCOUNT_USERNAME];
   }
   if (kind === "reel") return REEL_COLLABORATORS.filter(nome => nome !== publisher);
-  const nome = String(opts.collaborator || "").replace(/^@/, "").toLowerCase();
-  return nome && nome !== publisher ? [nome] : [];
+  // 24/11/2026 — opts.collaborators (array, coluna) vence; opts.collaborator
+  // (string única, assunto/feedPost) é o fallback de sempre.
+  const lista = Array.isArray(opts.collaborators) && opts.collaborators.length
+    ? opts.collaborators
+    : (opts.collaborator ? [opts.collaborator] : []);
+  const nomes = lista
+    .map(n => String(n || "").replace(/^@/, "").toLowerCase())
+    .filter(n => n && n !== publisher);
+  return [...new Set(nomes)];
 }
 
 // 28/09/2026 — 🔴 causa real confirmada com dado de produção: publicar do
