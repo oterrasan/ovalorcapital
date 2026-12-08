@@ -1,6 +1,8 @@
 import { timingSafeEqual } from 'node:crypto';
 import { buildArticlePost } from '../core/linkedin_article.js';
 
+import { parseCover, uploadCover } from '../core/linkedin_image.js';
+
 const ORGANIZATION_ID = '145569953';
 const TABLE = 'ovc_linkedin_publications';
 
@@ -28,7 +30,9 @@ export default async function handler(req, res) {
   }
 
   let draft;
+  let cover;
   try {
+    cover = parseCover(req.body?.coverImage);
     draft = buildArticlePost(req.body ?? {}, ORGANIZATION_ID);
   } catch (error) {
     return res.status(400).json({ error: error.message });
@@ -51,18 +55,29 @@ export default async function handler(req, res) {
   }
   if (reservation.error) return res.status(503).json({ error: 'Registro de envio indisponível.' });
 
+  const headers = {
+    Authorization: 'Bearer ' + env.OVC_LINKEDIN_ACCESS_TOKEN,
+    'Content-Type': 'application/json',
+    'Linkedin-Version': env.OVC_LINKEDIN_API_VERSION,
+    'X-Restli-Protocol-Version': '2.0.0'
+  };
+  if (cover) {
+    try {
+      draft.post.content.article.thumbnail = await uploadCover({ cover, owner: draft.post.author, headers });
+    } catch {
+      const released = await db.from(TABLE).delete().match({ ...key, status: 'pending' });
+      const message = released.error ? 'A capa falhou. Confira o registro antes de reenviar.' : 'O envio da capa ao LinkedIn falhou.';
+      return res.status(502).json({ error: message });
+    }
+  }
+
   let status = 'uncertain';
   let postUrn = null;
   let httpStatus = null;
   try {
     const result = await fetch('https://api.linkedin.com/rest/posts', {
       method: 'POST',
-      headers: {
-        Authorization: 'Bearer ' + env.OVC_LINKEDIN_ACCESS_TOKEN,
-        'Content-Type': 'application/json',
-        'Linkedin-Version': env.OVC_LINKEDIN_API_VERSION,
-        'X-Restli-Protocol-Version': '2.0.0'
-      },
+      headers,
       body: JSON.stringify(draft.post),
       signal: AbortSignal.timeout(12000)
     });

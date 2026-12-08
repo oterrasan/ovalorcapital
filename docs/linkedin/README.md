@@ -1,6 +1,6 @@
 # LinkedIn editorial do O Valor Capital
 
-O módulo fica em `/admin/linkedin/`. A rota usa uma chave própria e a página de destino é O Valor Capital. A versão inicial prepara e envia manualmente uma matéria por vez, no formato artigo com título, descrição e link com UTM. Agenda, capa de artigo e vínculo com a fila de aprovação do portal ficam para etapas futuras.
+O módulo fica em `/admin/linkedin/`. A rota usa uma chave própria e a página de destino é O Valor Capital. A versão inicial prepara e envia manualmente uma matéria por vez, no formato artigo com título, descrição e link com UTM. A capa opcional aceita JPEG ou PNG de até 2 MB. A prévia exibe o arquivo selecionado e o envio autorizado usa a Images API do LinkedIn. Agenda e vínculo com a fila de aprovação do portal ficam para etapas futuras.
 
 ## Validação isolada
 

@@ -11,6 +11,8 @@
     label { display: block; margin: 14px 0; }
     input, textarea { box-sizing: border-box; width: 100%; padding: 9px; font: inherit; }
     button { padding: 9px 14px; font: inherit; margin-right: 6px; }
+    img { display: block; max-width: 100%; margin-top: 16px; }
+    img[hidden] { display: none; }
     output { display: block; white-space: pre-wrap; margin-top: 20px; }
   </style>
 </head>
@@ -24,9 +26,11 @@
     <label>Título <input name="title" maxlength="200" required></label>
     <label>Texto da publicação <textarea name="commentary" maxlength="3000" rows="6" required></textarea></label>
     <label>Descrição do link <input name="description" maxlength="256"></label>
+    <label>Capa da matéria (JPEG ou PNG, até 2 MB) <input name="cover" type="file" accept="image/jpeg,image/png"></label>
     <button type="submit" value="preview">Pré-visualizar</button>
     <button type="submit" value="publish" disabled>Publicar</button>
     <p id="publication-status">Gere a prévia para verificar se a publicação está disponível.</p>
+    <img id="cover-preview" alt="Prévia da capa da matéria" hidden>
     <output id="result" role="status"></output>
   </form>
 </main>

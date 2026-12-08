@@ -7,6 +7,7 @@ const target = await mkdtemp(join(tmpdir(), 'ovc-linkedin-preview-'));
 const sources = [
   'api/linkedin-editorial.js',
   'core/linkedin_article.js',
+  'core/linkedin_image.js',
   'public/admin/linkedin/index.html',
   'public/admin/linkedin/editor.js'
 ];
@@ -27,6 +28,7 @@ await writeFile(join(target, 'package.json'), JSON.stringify({
 }, null, 2) + '\n');
 await writeFile(join(target, 'vercel.json'), JSON.stringify({
   outputDirectory: 'public',
+  functions: { 'api/linkedin-editorial.js': { maxDuration: 60 } },
   git: { deploymentEnabled: false }
 }, null, 2) + '\n');
 
