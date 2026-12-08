@@ -3,7 +3,12 @@ import { readFileSync } from "fs";
 import { join } from "path";
 
 const SUPABASE_URL = "https://yntwvfcxjardzafdqanj.supabase.co";
-const SUPABASE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_KEY;
+// 08/12/2026 — fallback hardcoded restaurado (mesmo motivo de api/category.js):
+// sem ele, se as env vars não estiverem configuradas na Vercel, createClient()
+// quebra no carregamento do módulo — e este arquivo alimenta a home, toda
+// listagem de categoria e os widgets de "mais lidas"/radar. Env var tem
+// prioridade se existir, senão cai na mesma chave já em produção hoje.
+const SUPABASE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_KEY || "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InludHd2ZmN4amFyZHphZmRxYW5qIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc4MDM1NTMwMywiZXhwIjoyMDk1OTMxMzAzfQ.BX1N_0wHoICwK5V8-96KXaMMbA8tQManVelxS1-pO40";
 const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
 
 const BASE = "https://www.ovalorcapital.com.br";

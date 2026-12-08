@@ -12,7 +12,16 @@ const SITE = "O Valor Capital";
 
 const BASE = "https://www.ovalorcapital.com.br";
 const SUPABASE_URL = "https://yntwvfcxjardzafdqanj.supabase.co";
-const SUPABASE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_KEY;
+// 08/12/2026 — fallback hardcoded restaurado: sem ele, se SUPABASE_KEY/
+// SUPABASE_SERVICE_ROLE_KEY não estiverem configuradas na Vercel,
+// createClient() quebra no carregamento do módulo (não dentro de um
+// handler, onde um try/catch ajudaria) — e este arquivo serve a HOME e
+// TODA categoria, então isso derrubaria o site inteiro. Mesmo padrão já
+// usado em TODOS os outros arquivos do projeto (api/manage.js, api/
+// sitemap.js, api/landing.js, api/ig-handler.js, core/*.js): env var tem
+// prioridade se existir, senão cai na mesma chave que já está em
+// produção hoje — nunca pior que o comportamento atual.
+const SUPABASE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_KEY || "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InludHd2ZmN4amFyZHphZmRxYW5qIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc4MDM1NTMwMywiZXhwIjoyMDk1OTMxMzAzfQ.BX1N_0wHoICwK5V8-96KXaMMbA8tQManVelxS1-pO40";
 const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
 
 // Mesmo mapa de api/article.js — categoria ativa no banco → path real da URL.
