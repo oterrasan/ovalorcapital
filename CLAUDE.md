@@ -6,6 +6,19 @@
 
 ---
 
+## 08/12/2026 — LinkedIn do O Valor Capital e integração editorial
+
+**Status:** página empresarial publicada, aplicativo verificado e pedido da API de desenvolvimento recebido pelo LinkedIn. Publicação pelo Admin ainda desativada.
+
+- **Perfil de Roberto Terrasan.** Atualizamos o título e a seção Sobre. A biografia abre com a trajetória executiva, registra o trabalho na DataStore e na E-Construmarket, apresenta o OVC como projeto pessoal e descreve a plataforma, a redação, os colunistas e o hub de negócios. Também cadastramos Comunicação Social na São Judas Tadeu, Empreendedorismo e inglês intermediário. O artigo técnico sobre grafeno fica para Destaques quando houver uma versão publicada.
+- **Página empresarial.** Criamos [O Valor Capital](https://www.linkedin.com/company/ovalorcapital/) com site, slogan, descrição, porte de 11–50 funcionários e oito especialidades editoriais. Conferimos o ícone, o botão de mensagens e a apresentação na visão de visitante. O botão de acesso ao portal está configurado no painel. A capa foi preparada com a arte do OVC, mas o upload ficou pendente. Destaques depende de uma publicação da página. Localidades depende de endereço da operação confirmado.
+- **Admin isolado.** A [branch codex/linkedin-admin-isolado](https://github.com/oterrasan/ovalorcapital/tree/codex/linkedin-admin-isolado) contém a tela `/admin/linkedin/`, prévia, conector de publicação manual, links com UTM e registro para evitar duplicidade. A montagem da publicação e três testes existentes de Instagram foram validados. Seguem pendentes o deploy isolado, o teste real, as imagens, o agendamento e a ligação com a fila de aprovação. A produção e a automação do Instagram ficaram intactas.
+- **E-mail empresarial.** O LinkedIn rejeitou domínio pessoal para a verificação do aplicativo. O Email Start foi contratado na Locaweb por R$ 8,88 no ciclo mensal e ativado para `ovalorcapital.com.br`. A caixa `contato@ovalorcapital.com.br` foi criada e usada na verificação empresarial. O e-mail antigo de `oterrasan.com.br` foi investigado, mas a Locaweb deixou a lista de caixas bloqueada pela verificação daquele domínio. O Make foi avaliado como alternativa e nunca conectado.
+- **LinkedIn Developers.** Criamos [O Valor Capital - Publicacao Editorial](https://www.linkedin.com/developers/apps/265207652/products), vinculamos e verificamos a página e enviamos o formulário da Community Management API, no nível Development, com os dados do cartão CNPJ fornecido. O LinkedIn confirmou o recebimento e informou que a Microsoft Vetting Services pode mandar verificação e pedir documentos pelo e-mail empresarial.
+- **Credenciais e produção.** A publicação segue desativada e nenhuma credencial de publicação foi emitida. O LinkedIn não oferece token sem vencimento para esse fluxo. A implantação de longo prazo depende de aprovação, renovação automática quando disponível e aviso antes da reautorização. Aguardar a decisão do nível Development, validar em ambiente isolado e solicitar Standard para produção. A renovação automática ainda não está implementada.
+
+---
+
 ## HANDOFF REELS OVC - 09/09/2026
 
 O acabamento de videos, a melhoria de nitidez e a remocao automatica de encerramentos promocionais estao documentados em `REELS_OVC_PROCESSAMENTO.md`. Leia esse arquivo antes de alterar `scripts/render-instagram-reel.mjs`, `api/manage.js` ou o job de Reels em `.github/workflows/instagram-auto.yml`.
