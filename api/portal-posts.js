@@ -7,7 +7,7 @@ const SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZ
 const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
 
 const BASE = "https://www.ovalorcapital.com.br";
-const OG_DEFAULT = `${BASE}/images/og-default.jpg`;
+const OG_DEFAULT = `${BASE}/assets/og-default.jpg`;
 const OLD_SUPABASE_REF = "bfsegqdgscudtdgwdyci";
 
 const CAT_PATH = {
@@ -137,7 +137,7 @@ export default async function handler(req, res) {
   res.setHeader("Content-Type", "application/json; charset=utf-8");
   res.setHeader("Cache-Control", "public, s-maxage=300, stale-while-revalidate=3600");
 
-  if (req.query.format === "live-data") return handleLiveData(res);
+  if (req.query.format === "live-data") return handleLiveData(res, req.query.debug === "tv");
 
   try {
     if (req.query.id) return handleOne(req, res);
@@ -165,6 +165,24 @@ async function handleOne(req, res) {
     const result = await supabase.from("posts").select(POST_COLUMNS).gte("id", lo).lte("id", hi).limit(1);
     if (result.error) throw result.error;
     row = result.data?.[0] || null;
+  }
+
+  // 23/11/2026 — 🔴 BUG REAL: /og?id=XXXX (vercel.json rewrite "^/og/?$" →
+  // este handler com format=og) nunca devolveu uma página de verdade, só
+  // este JSON cru — exatamente o que acontecia quando Roberto compartilhava
+  // uma matéria pelos botões de "Compartilhar esta matéria" (bug real e
+  // separado, já corrigido em public/js/internal-page-v2.js, que gerava
+  // esse link). Mas qualquer link já compartilhado antes do fix (WhatsApp,
+  // Instagram, etc) continuava — e continuaria pra sempre — quebrado.
+  // Redireciona pra URL real do artigo só quando vem explicitamente via
+  // format=og; a chamada interna de JSON normal (fetch('/api/portal-
+  // posts?id=...') em internal-page*.js/_materia/index.html, sem esse
+  // parâmetro) continua devolvendo JSON, sem quebrar nada.
+  if (req.query.format === "og") {
+    if (!row) { res.setHeader("Location", "/"); return res.status(302).end(); }
+    const url = formatPost(row, false).url;
+    res.setHeader("Location", `https://www.ovalorcapital.com.br${url}`);
+    return res.status(301).end();
   }
 
   if (!row) return res.status(404).json({ error: "not_found" });
@@ -336,7 +354,7 @@ async function handleList(req, res) {
   return res.status(200).json({ posts, total: posts.length });
 }
 
-async function handleLiveData(res) {
+async function handleLiveData(res, debugTv) {
   res.setHeader("Cache-Control", "public, s-maxage=120, stale-while-revalidate=300");
 
   // 29/09/2026 — brapi.dev passou a exigir token pra endpoint de índices
@@ -348,6 +366,13 @@ async function handleLiveData(res) {
   // numa única chamada (?quote/%5EBVSP,%5EIXIC,%5EDJI) dá HTTP 400
   // "QUOTES_PER_REQUEST_EXCEEDED" no plano gratuito (limite real: 1 ativo
   // por requisição). Corrigido para 3 chamadas separadas, 1 símbolo cada.
+  // 25/11/2026 — checagem de liveness do YouTube (checarCanaisTvAoVivo)
+  // mantida só pra diagnóstico via ?debug=tv — ver comentário completo
+  // mais abaixo, perto de onde tv[] é montado. Só dispara aqui (em paralelo
+  // com o bloco de cotações) quando debugTv=true, pra nunca gastar o
+  // orçamento de 10s desta rota (sem maxDuration customizado) sem motivo.
+  const canaisDebugPromise = debugTv ? checarCanaisTvAoVivo(true) : null;
+
   const brapiToken = await getBrapiToken();
   const brapiSymbolUrl = (symbol) =>
     brapiToken
@@ -444,17 +469,26 @@ async function handleLiveData(res) {
     } catch (_) { /* falha ao salvar cache não deve derrubar a resposta */ }
   }
 
-  const youtubeUrl = process.env.YOUTUBE_LIVE_URL || "";
-  const liveConfig = loadLiveConfig();
-  const configTv = (liveConfig?.tv || []).filter(item => item.active !== false);
-  const tvChannels = [
-    ...(youtubeUrl ? [{ label: "TV OVC", url: youtubeUrl, group: "ao vivo", kind: "embed" }] : []),
-    ...(configTv.length ? configTv : [
-      { label: "TV Câmara", url: "https://www.youtube.com/embed/live_stream?channel=UCcr3e8PiJTJDlLkwE_9vlqg", group: "institucional", kind: "embed" },
-      { label: "TV Senado", url: "https://www.youtube.com/embed/live_stream?channel=UCccCfUCGP-6s8X6-_VQ8RFA", group: "institucional", kind: "embed" },
-      { label: "TV Brasil", url: "https://www.youtube.com/embed/live_stream?channel=UCcLvHFM2XLj2JqLwFAjpHUw", group: "pública", kind: "embed" },
-    ])
-  ];
+  // 25/11/2026 (2ª correção, evidência real) — a 1ª versão desta checagem
+  // só mostrava canal do YouTube quando confirmado "ao vivo agora" via
+  // scraping de watch-page. Testado com diagnóstico real (?debug=tv) em
+  // produção: os fetches respondem em 61-103ms (nunca timeout) mas o
+  // YouTube devolve playabilityStatus:"LOGIN_REQUIRED" pro IP da própria
+  // Vercel — bloqueio de bot específico desse IP, não timing, não dá pra
+  // contornar ajustando nada do nosso lado. Testado horas antes via
+  // GitHub Actions (IP diferente): os mesmos canais apareciam genuinamente
+  // ao vivo (isLiveNow:true) — confirma que a checagem É inerentemente
+  // não-confiável a partir do nosso servidor, não que os canais nunca têm
+  // programação. Por isso: tv[] agora SEMPRE lista todos os canais
+  // configurados (Roberto pediu "todos tem transmissao 24horas, mesmo que
+  // nao sejam conteudos ao vivo, sempre tem programacao rodando") — quem
+  // decide o que está ao vivo de fato é o próprio YouTube, no navegador de
+  // quem clica (ver ovc-tv-home.js: canal kind!=hls nunca mais tenta
+  // embutir, só abre o link de verdade no YouTube). A checagem antiga
+  // continua existindo só como diagnóstico via ?debug=tv (tvDebug),
+  // nunca mais filtra o que é mostrado.
+  const tvChannels = montarTvChannelsBrutos();
+  const tvDebugResolvido = canaisDebugPromise ? await canaisDebugPromise : null;
 
   return res.status(200).json({
     usd,
@@ -469,7 +503,8 @@ async function handleLiveData(res) {
     impostometro: impostometro(),
     ratePerSec: 114155,
     tv: tvChannels,
-    radio: liveConfig?.radio || null,
+    ...(debugTv ? { tvDebug: tvDebugResolvido?.debug || [] } : {}),
+    radio: loadLiveConfig()?.radio || null,
     ts: Date.now()
   });
 }
@@ -590,6 +625,135 @@ async function safeFetch(url) {
     console.error(`[live-data] ${url} falhou: ${e?.message || e}`);
     return null;
   }
+}
+
+// 25/11/2026 — ver comentário em handleLiveData(). fetch de texto puro
+// (não JSON) com timeout, pra checar status real de canal do YouTube sem
+// travar a resposta do endpoint caso o YouTube demore/falhe. Essa checagem
+// roda em paralelo com o resto do handler e o endpoint não tem maxDuration
+// customizado (teto padrão de 10s do Vercel Hobby) — nunca pode ser o fator
+// que faz a rota exceder isso.
+// 25/11/2026 (2ª correção, evidência real) — confirmado com teste ao vivo
+// via GitHub Actions (rede rápida, nunca travou nem em 1s) que o teto de
+// 2,5s por fetch não era insuficiente POR SI SÓ ali — mas a rede real da
+// Vercel até o youtube.com é outra história (sem acesso direto pra medir
+// daqui). Subido pra 3,5s por fetch (7s total por canal nas 2 chamadas
+// sequenciais, 4 canais em paralelo entre si) — ainda com margem segura
+// sob o teto de 10s — e adicionado motivo exato de exclusão (timeout,
+// sem videoId, status real da página) via debugTv, pra confirmar com dado
+// real de produção, sem adivinhar, se o problema era mesmo timeout.
+async function fetchTextWithTimeout(url, timeoutMs) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const startedAt = Date.now();
+  try {
+    const response = await fetch(url, {
+      signal: controller.signal,
+      headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36" }
+    });
+    clearTimeout(timer);
+    const ms = Date.now() - startedAt;
+    if (!response.ok) return { text: null, ms, reason: `http_${response.status}` };
+    const text = await response.text();
+    return { text, ms, reason: "ok" };
+  } catch (e) {
+    clearTimeout(timer);
+    const ms = Date.now() - startedAt;
+    const timedOut = e?.name === "AbortError";
+    return { text: null, ms, reason: timedOut ? "timeout" : `erro:${e?.message || e}` };
+  }
+}
+
+function extractYoutubeChannelId(url) {
+  const m = /[?&]channel=([a-zA-Z0-9_-]+)/.exec(url || "");
+  return m ? m[1] : null;
+}
+
+const YT_FETCH_TIMEOUT_MS = 3500;
+
+// Confirma com dado real (não suposição) se um canal do YouTube tem um
+// live event ativo agora: segue o redirect /live, extrai o vídeo real
+// (canonical, com fallback pro primeiro videoId do JSON) e verifica
+// isLiveNow na página do vídeo. Sempre devolve um objeto com o motivo
+// exato (live, not_live, timeout, sem_video_id, erro), usado no campo
+// tvDebug quando ?debug=tv é pedido — nunca "adivinha" se está ao vivo.
+async function isYoutubeChannelLiveNow(channelId) {
+  const liveFetch = await fetchTextWithTimeout(`https://www.youtube.com/channel/${channelId}/live`, YT_FETCH_TIMEOUT_MS);
+  if (!liveFetch.text) {
+    return { live: false, reason: liveFetch.reason === "timeout" ? "timeout_live_redirect" : `erro_live_redirect:${liveFetch.reason}`, msLiveRedirect: liveFetch.ms };
+  }
+  const canonicalMatch = /<link rel="canonical" href="https:\/\/www\.youtube\.com\/watch\?v=([a-zA-Z0-9_-]{11})"/.exec(liveFetch.text);
+  const jsonMatch = /"videoId":"([a-zA-Z0-9_-]{11})"/.exec(liveFetch.text);
+  const videoId = (canonicalMatch && canonicalMatch[1]) || (jsonMatch && jsonMatch[1]);
+  if (!videoId) {
+    return { live: false, reason: "sem_video_id", msLiveRedirect: liveFetch.ms };
+  }
+  const watchFetch = await fetchTextWithTimeout(`https://www.youtube.com/watch?v=${videoId}`, YT_FETCH_TIMEOUT_MS);
+  if (!watchFetch.text) {
+    return { live: false, reason: watchFetch.reason === "timeout" ? "timeout_watch_page" : `erro_watch_page:${watchFetch.reason}`, videoId, msLiveRedirect: liveFetch.ms, msWatchPage: watchFetch.ms };
+  }
+  const statusMatch = /"playabilityStatus":\{"status":"([A-Z_]+)"/.exec(watchFetch.text);
+  const isLive = /"isLiveNow":true/.test(watchFetch.text);
+  return {
+    live: isLive,
+    reason: isLive ? "live" : "not_live",
+    videoId,
+    playabilityStatus: statusMatch ? statusMatch[1] : null,
+    msLiveRedirect: liveFetch.ms,
+    msWatchPage: watchFetch.ms
+  };
+}
+
+function montarTvChannelsBrutos() {
+  const youtubeUrl = process.env.YOUTUBE_LIVE_URL || "";
+  const liveConfig = loadLiveConfig();
+  const configTv = (liveConfig?.tv || []).filter(item => item.active !== false);
+  return [
+    ...(youtubeUrl ? [{ label: "TV OVC", url: youtubeUrl, group: "ao vivo", kind: "embed" }] : []),
+    ...(configTv.length ? configTv : [
+      { label: "TV Câmara", url: "https://stream3.camara.gov.br/tv1/manifest.m3u8", group: "institucional — 24h", kind: "hls" },
+      { label: "TV Senado", url: "https://www.youtube.com/embed/live_stream?channel=UCLgti7NuK0RuW9wty-fxPjQ", group: "institucional", kind: "youtube" },
+      { label: "TV Brasil", url: "https://www.youtube.com/embed/live_stream?channel=UCSv9d0kQegylHWpP83jWSQg", group: "pública", kind: "youtube" },
+    ])
+  ];
+}
+
+let _youtubeLiveStatusCache = {};
+// debug=true: devolve {list, debug} (debug com o motivo exato de cada
+// canal do YouTube, só pra diagnóstico via ?debug=tv — nunca no tráfego
+// normal). debug=false (padrão): devolve só a lista, como sempre foi.
+async function checarCanaisTvAoVivo(debug) {
+  const canais = montarTvChannelsBrutos();
+  const agora = Date.now();
+  const resultado = [];
+  const debugPorCanal = [];
+  const verificacoes = canais.map(async (canal) => {
+    if (canal.kind !== "youtube") return { canal, incluido: canal, debugInfo: { label: canal.label, kind: canal.kind, reason: "nao_youtube_sempre_incluido" } };
+    const channelId = extractYoutubeChannelId(canal.url);
+    if (!channelId) return { canal, incluido: null, debugInfo: { label: canal.label, reason: "sem_channel_id" } }; // sem channel id reconhecível, nunca chuta — exclui
+    const cached = _youtubeLiveStatusCache[channelId];
+    if (cached && agora - cached.at < 90 * 1000) {
+      return { canal, incluido: cached.live ? canal : null, debugInfo: { label: canal.label, channelId, ...cached.info, cache: true } };
+    }
+    try {
+      const info = await isYoutubeChannelLiveNow(channelId);
+      _youtubeLiveStatusCache[channelId] = { live: info.live, at: agora, info };
+      return { canal, incluido: info.live ? canal : null, debugInfo: { label: canal.label, channelId, ...info, cache: false } };
+    } catch (e) {
+      console.error(`[live-data] falha ao checar canal ${channelId}: ${e?.message || e}`);
+      return { canal, incluido: null, debugInfo: { label: canal.label, channelId, reason: `excecao:${e?.message || e}` } }; // falha na verificação: nunca inclui sem confirmação real
+    }
+  });
+  const resolvidos = await Promise.allSettled(verificacoes);
+  for (const r of resolvidos) {
+    if (r.status === "fulfilled") {
+      if (r.value.incluido) resultado.push(r.value.incluido);
+      debugPorCanal.push(r.value.debugInfo);
+    } else {
+      debugPorCanal.push({ reason: `promise_rejeitada:${r.reason?.message || r.reason}` });
+    }
+  }
+  return debug ? { list: resultado, debug: debugPorCanal } : resultado;
 }
 
 let _brapiTokenCache = null;

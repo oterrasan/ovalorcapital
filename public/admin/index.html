@@ -141,20 +141,33 @@ tr:hover td{background:rgba(255,255,255,0.02)}
 const { useState, useEffect, useCallback, useRef } = React;
 
 const SUPABASE_URL = 'https://yntwvfcxjardzafdqanj.supabase.co';
-const SUPABASE_ANON = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InludHd2ZmN4amFyZHphZmRxYW5qIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc4MDM1NTMwMywiZXhwIjoyMDk1OTMxMzAzfQ.BX1N_0wHoICwK5V8-96KXaMMbA8tQManVelxS1-pO40';
-const sb = supabase.createClient(SUPABASE_URL, SUPABASE_ANON);
+// 07/12/2026 — a JWT de service_role NUNCA MAIS hardcoded em texto puro aqui
+// (acesso total ao banco, bypassa RLS — vazava pra qualquer visitante não-
+// logado via "ver código-fonte", sem precisar passar pelo login nem digitar
+// senha nenhuma). `sb` (e SB_KEY, usada por quem ainda faz fetch() direto
+// contra a REST API, ver Galeria()) só existem depois de um login real:
+// ensureSbClient() busca a chave de verdade em /api/manage?action=
+// get_admin_key, autenticado pelo mesmo token/senha que já protege toda
+// ação do admin — nunca no HTML/JS estático entregue a todo mundo.
+let sb = null;
+let SB_KEY = null;
+async function ensureSbClient(token) {
+  const r = await fetch('/api/manage?action=get_admin_key&token=' + encodeURIComponent(token));
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok || !d.ok || !d.key) throw new Error('unauthorized');
+  SB_KEY = d.key;
+  sb = supabase.createClient(SUPABASE_URL, SB_KEY);
+  return true;
+}
 const ADMIN_PASS_HASH = 'f0a2470ce55e8c7a2774e60fde538043d626e0f32f02577ca9f1ce4331f8032b';
-// 07/09/2026 — vários pontos do admin (create_colunista, revisar_texto_ia,
-// e agora o publicar-Reel manual) já chamavam fetch('/api/manage', {headers:
-// {'x-admin-password': ADMIN_PASS}}) sem essa constante nunca ter sido
-// declarada — ReferenceError silencioso em runtime, achado ao construir a
-// automação de Reels. O admin já fica atrás do login por senha (verificada
-// contra ADMIN_PASS_HASH acima); depois de logado, expor este mesmo token
-// operacional (idêntico ao já hardcoded em dezenas de lugares do próprio
-// repo — api/manage.js, brasilon/*, os workflows do GitHub Actions) não
-// muda a postura de segurança real do projeto — é só o checkAdmin()
-// server-side de sempre.
-const ADMIN_PASS = 'ovc-admin-2026-secreto';
+// 02/12/2026 — ADMIN_PASS NUNCA MAIS hardcoded em texto puro aqui (vazava a
+// senha real pra qualquer visitante não-logado via "ver código-fonte", sem
+// precisar passar pelo login). Agora é uma variável de runtime: só existe no
+// navegador de quem já digitou a senha certa (ver Login/App mais abaixo),
+// nunca no HTML/JS estático entregue a todo mundo. Persiste em localStorage
+// (mesmo mecanismo que já guardava o boolean 'ovc_auth') pra sobreviver a
+// um F5 sem precisar relogar.
+let ADMIN_PASS = localStorage.getItem('ovc_auth') || '';
 const _sha256 = async m => { const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(m)); return Array.from(new Uint8Array(b)).map(x=>x.toString(16).padStart(2,'0')).join(''); };
 
 // 31/08/2026 — BUG CRÍTICO CORRIGIDO: o Supabase retorna created_at/published_at/
@@ -264,7 +277,7 @@ function Login({ onLogin }) {
   const [err, setErr] = useState('');
   const submit = async () => {
     const hash = await _sha256(pass + 'ovc_salt_2026');
-    if (hash === ADMIN_PASS_HASH) { onLogin(); }
+    if (hash === ADMIN_PASS_HASH) { onLogin(pass); }
     else setErr('Senha incorreta');
   };
   return (
@@ -2572,9 +2585,27 @@ function Postagens() {
     try {
       if(!editPost.id){ alert('❌ ID do post não encontrado: ' + JSON.stringify(editPost.id)); return; }
       const novaCategoria = editPost.categoria||'';
+      // 02/12/2026 — ORDEM EXPLÍCITA DE ROBERTO: o padrão de coluna é
+      // "intocável", não importa a tela que grava o post. saveEdit() grava
+      // DIRETO no Supabase do navegador (nunca passa por nenhum handler do
+      // backend), então sem isso aqui, marcar a subcategoria de um
+      // colunista nesta tela nunca formatava nada — exatamente o bug que
+      // ele reportou ("inseri publicacao manual e coloquei como categoria
+      // colunista e ele nao formatou"). O backend decide se o slug é de um
+      // colunista reconhecido; se não for, devolve o conteúdo intocado.
+      let conteudoFinal = editPost.conteudo;
+      try {
+        const fmtResp = await fetch('/api/manage', {
+          method: 'POST',
+          headers: {'Content-Type':'application/json','x-admin-password':ADMIN_PASS},
+          body: JSON.stringify({action:'aplicar_padrao_coluna', conteudo: editPost.conteudo, subcategoria_slug: slugSub})
+        });
+        const fmtResult = await fmtResp.json();
+        if (fmtResult?.ok && typeof fmtResult.conteudo === 'string') conteudoFinal = fmtResult.conteudo;
+      } catch(_) { /* nunca bloquear o salvamento por isso */ }
       const payload = {
         titulo: editPost.titulo,
-        conteudo: editPost.conteudo,
+        conteudo: conteudoFinal,
         comentario_fixado: editPost.comentario_fixado,
         imagem: editPost.imagem||'',
         ig_account_id: editPost.ig_account_id||null,
@@ -2707,6 +2738,10 @@ function Postagens() {
                   <label className="form-label">URL da Imagem</label>
                   <input className="form-input" value={editPost.imagem||''} onChange={e=>setEditPost({...editPost,imagem:e.target.value})}/>
                   {editPost.imagem && <img src={editPost.imagem} alt="" style={{marginTop:8,width:'100%',height:160,objectFit:'cover',borderRadius:6,display:'block'}} onError={e=>e.target.style.display='none'}/>}
+                </div>
+                <div style={{background:'var(--surface-2,rgba(255,255,255,.03))',border:'1px solid var(--border)',borderRadius:8,padding:12,marginBottom:14}}>
+                  <div style={{fontSize:11,color:'var(--t2)',fontWeight:600,textTransform:'uppercase',letterSpacing:'.04em',marginBottom:8}}>📸 Feed do Instagram</div>
+                  <FeedPainelEdicao post={editPost} onMetrics={m=>setEditPost(p=>({...p, metrics:m}))}/>
                 </div>
                 <div style={{background:'var(--surface-2,rgba(255,255,255,.03))',border:'1px solid var(--border)',borderRadius:8,padding:12,marginBottom:14}}>
                   <div style={{fontSize:11,color:'var(--t2)',fontWeight:600,textTransform:'uppercase',letterSpacing:'.04em',marginBottom:8}}>🎬 Vídeo da matéria</div>
@@ -3213,7 +3248,10 @@ function ContasInstagram() {
 // mostra status e permite forçar uma sincronização manual — a real
 // automação roda sozinha via cron do próprio projeto Brasil ON.
 const BON_API = "https://www.obrasilon.com.br/api/manage";
-const BON_PASS = "ovc-admin-2026-secreto";
+// Brasil ON usa o mesmo token admin do OVC — ver ADMIN_PASS (variável de
+// runtime, nunca hardcoded) no topo do arquivo. Os usos abaixo leem
+// ADMIN_PASS direto (nunca uma cópia local, que capturaria o valor vazio
+// de antes do login).
 
 function BrasilOnAdmin() {
   const [status, setStatus] = useState(null);
@@ -3235,9 +3273,9 @@ function BrasilOnAdmin() {
     setLoading(true);
     try {
       const [r, ir, rr] = await Promise.all([
-        fetch(`${BON_API}?action=status&pass=${BON_PASS}`),
-        fetch(`${BON_API}?action=instagram_status&pass=${BON_PASS}`),
-        fetch(`${BON_API}?action=reels_config&pass=${BON_PASS}`)
+        fetch(`${BON_API}?action=status&pass=${ADMIN_PASS}`),
+        fetch(`${BON_API}?action=instagram_status&pass=${ADMIN_PASS}`),
+        fetch(`${BON_API}?action=reels_config&pass=${ADMIN_PASS}`)
       ]);
       setStatus(await r.json());
       const ig = await ir.json();
@@ -3262,7 +3300,7 @@ function BrasilOnAdmin() {
   const sincronizar = async () => {
     setSyncing(true); setMsg("");
     try {
-      const r = await fetch(`${BON_API}?action=sync&pass=${BON_PASS}`, { method: "POST" });
+      const r = await fetch(`${BON_API}?action=sync&pass=${ADMIN_PASS}`, { method: "POST" });
       const d = await r.json();
       setMsg(d.ok ? `✅ ${d.sincronizados} post(s) novo(s) sincronizado(s) (de ${d.candidatos} candidatos analisados).` : `❌ ${d.error || "erro desconhecido"}`);
       load();
@@ -3286,7 +3324,7 @@ function BrasilOnAdmin() {
     try {
       const r = await fetch(`${BON_API}?action=instagram_publish`, {
         method: 'POST', headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({ pass: BON_PASS, post_id: postId })
+        body: JSON.stringify({ pass: ADMIN_PASS, post_id: postId })
       });
       const d = await r.json();
       setMsg(d.ok ? `✅ Publicado em @obrasilon (ig:${d.ig_id}).` : `❌ ${d.error || 'erro desconhecido'}`);
@@ -3301,7 +3339,7 @@ function BrasilOnAdmin() {
     try {
       const r = await fetch(`${BON_API}?action=instagram_account`, {
         method:'POST', headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({pass:BON_PASS,ig_user_id:igAccount.ig_user_id,token:igAccount.token})
+        body:JSON.stringify({pass:ADMIN_PASS,ig_user_id:igAccount.ig_user_id,token:igAccount.token})
       });
       const d = await r.json();
       if(!d.ok) throw new Error(d.error||'erro ao salvar conta');
@@ -3317,7 +3355,7 @@ function BrasilOnAdmin() {
     try {
       const r = await fetch(`${BON_API}?action=instagram_config`, {
         method:'POST', headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({pass:BON_PASS,...igConfig})
+        body:JSON.stringify({pass:ADMIN_PASS,...igConfig})
       });
       const d = await r.json();
       if(!d.ok) throw new Error(d.blockers?.join(', ')||d.error||'erro ao salvar configuração');
@@ -3342,7 +3380,7 @@ function BrasilOnAdmin() {
       const next = !igConfig.enabled;
       const r = await fetch(`${BON_API}?action=instagram_config`, {
         method:'POST', headers:{'Content-Type':'application/json'},
-        body: JSON.stringify({ pass: BON_PASS, enabled: next })
+        body: JSON.stringify({ pass: ADMIN_PASS, enabled: next })
       });
       const d = await r.json();
       if (!d.ok) throw new Error(d.blockers?.join(', ') || d.error || 'erro ao pausar/retomar');
@@ -3359,7 +3397,7 @@ function BrasilOnAdmin() {
     try {
       const r = await fetch(`${BON_API}?action=reels_config`, {
         method:'POST', headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({pass:BON_PASS,enabled:reelsEnabled})
+        body:JSON.stringify({pass:ADMIN_PASS,enabled:reelsEnabled})
       });
       const d = await r.json();
       if(!d.ok) throw new Error(d.error||'erro ao salvar configuração');
@@ -4364,7 +4402,11 @@ function Alertas() {
 // ── GALERIA ──
 function Galeria(){
   const SUPA_URL='https://yntwvfcxjardzafdqanj.supabase.co';
-  const SUPA_KEY='eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InludHd2ZmN4amFyZHphZmRxYW5qIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc4MDM1NTMwMywiZXhwIjoyMDk1OTMxMzAzfQ.BX1N_0wHoICwK5V8-96KXaMMbA8tQManVelxS1-pO40';
+  // 07/12/2026 — 2ª cópia hardcoded da JWT real, removida. Usa a mesma chave
+  // dinâmica já buscada em ensureSbClient() (SB_KEY, módulo-escopo) assim que
+  // alguém loga de verdade — nunca mais no HTML/JS estático entregue a todo
+  // mundo.
+  const SUPA_KEY=SB_KEY;
   const [imgs,setImgs]=React.useState([]);
   const [loading,setLoading]=React.useState(true);
   const [syncing,setSyncing]=React.useState(false);
@@ -4863,7 +4905,7 @@ function EditorColunas() {
     try {
       const r = await fetch('/api/manage', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-admin-password': 'ovc-admin-2026-secreto' },
+        headers: { 'Content-Type': 'application/json', 'x-admin-password': ADMIN_PASS },
         body: JSON.stringify({ action: 'gerar_coluna', colunista_nome: colunista, tema, referencias, contexto })
       });
       const d = await r.json();
@@ -4967,6 +5009,15 @@ function AutomacaoInstagram() {
   const [reelsEnabled,setReelsEnabled] = useState(true);
   const [pausandoReels,setPausandoReels] = useState(false);
   const [pausaReelsMsg,setPausaReelsMsg] = useState('');
+  // 19/11/2026 — Roberto: "preciso que voce crie um botao no admin que
+  // interrompa a captura de videos para reels. nao quero isso rodando o
+  // tempo todo. nao estou dando conta." Distinto do "🎞️ Reels" acima
+  // (REELS_AUTOMATION_ENABLED, só a PUBLICAÇÃO) e do Interruptor Geral
+  // (para tudo, amplo demais) — chave própria (REELS_CAPTURA_ENABLED),
+  // mesmo padrão de 1 clique.
+  const [capturaEnabled,setCapturaEnabled] = useState(true);
+  const [pausandoCaptura,setPausandoCaptura] = useState(false);
+  const [pausaCapturaMsg,setPausaCapturaMsg] = useState('');
   const COLLAB_PADRAO = ['souabetaferreira','adriana.ferreirasp','amichelefroes'];
   const [collabEnabled,setCollabEnabled] = useState(false);
   const [collabRecipients,setCollabRecipients] = useState(COLLAB_PADRAO);
@@ -5002,7 +5053,7 @@ function AutomacaoInstagram() {
     setLoading(true);
     const start=brtStart();
     const [c,p,l,a,ia]=await Promise.all([
-      sb.from('config').select('key,value,updated_at').in('key',['SISTEMA_LIGADO','IG_AUTOMATION_ENABLED','IG_AUTOMATION_INTERVAL','IG_AUTOMATION_DAILY_LIMIT','IG_AUTOMATION_CATEGORIES','IG_AUTOMATION_LAST_RUN','REELS_AUTOMATION_ENABLED','IG_COLLAB_AUTO_ACCEPT_ENABLED','IG_COLLAB_AUTO_ACCEPT_POLICY','IG_PUBLICADOR_FEED']).order('updated_at',{ascending:false}),
+      sb.from('config').select('key,value,updated_at').in('key',['SISTEMA_LIGADO','IG_AUTOMATION_ENABLED','IG_AUTOMATION_INTERVAL','IG_AUTOMATION_DAILY_LIMIT','IG_AUTOMATION_CATEGORIES','IG_AUTOMATION_LAST_RUN','REELS_AUTOMATION_ENABLED','REELS_CAPTURA_ENABLED','IG_COLLAB_AUTO_ACCEPT_ENABLED','IG_COLLAB_AUTO_ACCEPT_POLICY','IG_PUBLICADOR_FEED']).order('updated_at',{ascending:false}),
       sb.from('posts').select('id,titulo,user_tags,ig_id,updated_at,metrics,error_msg').gte('updated_at',start).order('updated_at',{ascending:false}).limit(200),
       sb.from('logs').select('level,message,created_at').gte('created_at',start).or('message.ilike.%[ig-auto]%,message.ilike.%[ig-collab]%').order('created_at',{ascending:false}).limit(100),
       sb.from('ig_accounts').select('username,active,token,ig_user_id').eq('active',true).eq('username','ovalorcapital').limit(1).maybeSingle(),
@@ -5013,6 +5064,7 @@ function AutomacaoInstagram() {
     let cats=CATEGORIAS.map(x=>x[0]); try{const parsed=JSON.parse(latest.IG_AUTOMATION_CATEGORIES||'[]');if(Array.isArray(parsed)&&parsed.length)cats=parsed;}catch{}
     setCfg({enabled:latest.IG_AUTOMATION_ENABLED!=='off',interval:Number(latest.IG_AUTOMATION_INTERVAL||15),dailyLimit:Number(latest.IG_AUTOMATION_DAILY_LIMIT??0),categories:cats,lastRun:Number(latest.IG_AUTOMATION_LAST_RUN||0)});
     setReelsEnabled(latest.REELS_AUTOMATION_ENABLED==='on');
+    setCapturaEnabled(latest.REELS_CAPTURA_ENABLED!=='off');
     const normPub = v => ['ovalorcapital','oterrasan'].includes(String(v||'').replace(/^@/,'').toLowerCase()) ? String(v).replace(/^@/,'').toLowerCase() : 'ovalorcapital';
     setPublicador({feed:normPub(latest.IG_PUBLICADOR_FEED)});
     let collabPolicy={};try{collabPolicy=JSON.parse(latest.IG_COLLAB_AUTO_ACCEPT_POLICY||'{}')}catch{}
@@ -5095,6 +5147,25 @@ function AutomacaoInstagram() {
     } catch(e) { setPausaReelsMsg('Erro ao pausar/retomar: '+e.message); }
     finally { setPausandoReels(false); }
   };
+  // 19/11/2026 — Roberto: "preciso que voce crie um botao no admin que
+  // interrompa a captura de videos para reels. nao quero isso rodando o
+  // tempo todo. nao estou dando conta." Diferente do botão "🎞️ Reels"
+  // acima (REELS_AUTOMATION_ENABLED), que só controla a PUBLICAÇÃO de um
+  // Reel já pronto no Instagram — este para o passo pesado e contínuo que
+  // roda sozinho (handleReelsRenderJob: baixar vídeo, montar com ffmpeg,
+  // subir prévia pra Meta), exatamente o que estava gerando Reels mais
+  // rápido do que Roberto consegue revisar. Grava SÓ REELS_CAPTURA_ENABLED,
+  // mesmo padrão de 1 clique dos outros interruptores desta tela.
+  const toggleCapturaReels = async () => {
+    setPausandoCaptura(true); setPausaCapturaMsg('');
+    try {
+      const next = !capturaEnabled;
+      await setConfig('REELS_CAPTURA_ENABLED', next ? 'on' : 'off');
+      setCapturaEnabled(next);
+      setPausaCapturaMsg(next ? 'Captura de Reels retomada agora.' : 'Captura de Reels pausada agora.');
+    } catch(e) { setPausaCapturaMsg('Erro ao pausar/retomar: '+e.message); }
+    finally { setPausandoCaptura(false); }
+  };
   const collabCandidates=[...new Set([...COLLAB_PADRAO,...igAccounts.map(a=>String(a.username||'').replace(/^@/,'').toLowerCase())])]
     .filter(x=>x&&!['ovalorcapital','obrasilon','oterrasan'].includes(x));
   const collabReadiness = username => {
@@ -5152,6 +5223,13 @@ function AutomacaoInstagram() {
           <div style={{fontSize:12,color:'var(--t2)',lineHeight:1.5}}>Só saem os Reels que você aprovou. A conta de cada um você escolhe ao aprovar (ou na fila abaixo): @ovalorcapital, @oterrasan ou @obrasilon. Cada matéria sai uma única vez no Instagram, em uma só conta.</div>
           <button onClick={togglePausaReels} disabled={pausandoReels} style={botaoPausa(reelsEnabled,pausandoReels)}>{pausandoReels?'Aplicando...':(reelsEnabled?'⏸ Pausar Reels':'▶ Ligar Reels')}</button>
           {pausaReelsMsg && <div style={{fontSize:12,fontWeight:600,color:pausaReelsMsg.startsWith('Erro')?'var(--red)':'var(--green)'}}>{pausaReelsMsg}</div>}
+        </div>
+        <div style={cartao}>
+          <div style={{display:'flex',justifyContent:'space-between',alignItems:'center'}}><span style={{fontSize:17,fontWeight:800}}>📥 Captura de Reels</span><span className={`badge ${capturaEnabled?'badge-green':'badge-red'}`}>{capturaEnabled?'LIGADA':'PAUSADA'}</span></div>
+          <div style={linhaInfo}><span>O quê</span><strong>baixar vídeo, montar e enviar prévia</strong></div>
+          <div style={{fontSize:12,color:'var(--t2)',lineHeight:1.5}}>Diferente do botão "🎞️ Reels" acima (esse só controla a publicação no Instagram). Este pausa a DESCOBERTA de vídeo novo — robô de TikTok, links que você cola, Bacci — pra parar de acumular vídeo pra você revisar. Suas ações manuais (editar enquadramento, aprovar) continuam funcionando mesmo pausado — nunca travam. Nada do resto do sistema (matérias, feed) é afetado.</div>
+          <button onClick={toggleCapturaReels} disabled={pausandoCaptura} style={botaoPausa(capturaEnabled,pausandoCaptura)}>{pausandoCaptura?'Aplicando...':(capturaEnabled?'⏸ Pausar captura':'▶ Ligar captura')}</button>
+          {pausaCapturaMsg && <div style={{fontSize:12,fontWeight:600,color:pausaCapturaMsg.startsWith('Erro')?'var(--red)':'var(--green)'}}>{pausaCapturaMsg}</div>}
         </div>
       </div>
       <div style={{fontSize:12,color:'var(--t2)',marginBottom:18}}>A fila de Reels aprovados (ordem e conta de cada um) fica no menu <strong>🎞️ Reels</strong>.</div>
@@ -5734,6 +5812,642 @@ function ReelsSituacao() {
   );
 }
 
+// 30/11/2026 — Roberto: "não haverá publicação automática no feed... você
+// vai criar um fluxo idêntico ao fluxo de aprovação e edição dos vídeos,
+// dos Reels... para que eu tenha total autonomia de manipular e publicar
+// ou recusar ou revisar as publicações que vão para o Instagram antes
+// delas irem." Mesmo molde de ReelsSituacao acima, só que mais simples —
+// a imagem do Feed já vem pronta na hora (prepareInstagramImage roda
+// síncrono dentro da própria function, sem fila assíncrona de ffmpeg).
+//
+// 01/12/2026 (correção) — Roberto, depois de ver a 1ª versão (só recorte
+// por fração, janela sempre fixa, sem manchete/borda editáveis): "EU
+// QUERO ESSA BUCETA DE EDITOR IDENTICO AO EDITOR DOS REELS... IGUAL EM
+// TODAS AS FUNCIONALIDADES". O backend (core/instagram_image.js +
+// _feedSanitizarLayout/_feedSanitizarManchete em api/manage.js) passou a
+// suportar exatamente o que o Reel suporta: posição/tamanho LIVRE da foto
+// (rect:{x,y,w,h} — mover E redimensionar, não só recortar dentro de uma
+// janela fixa), manchete completa (fonte, cor, estilo texto/moldura,
+// posição livre, destaques por frase, texto customizado, esconder) e cor
+// da borda. Este editor espelha ReelEnquadramentoEditor campo a campo —
+// mesmo vocabulário de interação (mover/recortar, alças, presets, réguas)
+// — reaproveitando as MESMAS funções genéricas de manchete já usadas lá
+// (RH_FONTS/rhManchetePrevia/rhTituloLimpo: a referência de largura é
+// 1080 nos dois templates, só a altura de referência difere — 1350 no
+// Feed contra 1920 no Reel, por isso as constantes FEED_* próprias
+// abaixo). Única mídia diferente: <img>, não <video>/YouTube — foto não
+// tem trim (início/fim), por isso não existe aqui a seção "Encurtar".
+//
+// Constantes e proporções (FEED_*) copiadas 1:1 das mesmas constantes
+// REAIS de core/instagram_image.js (W=1440,H=1800,SCALE=4/3 — aqui
+// trabalhadas na referência PRÉ-escala 1080x1350, exatamente como o
+// próprio código-fonte já expõe cada valor via px(N) com N = valor de
+// referência) — mesmo padrão de duplicação sem import cruzado já usado
+// no projeto (core/brasilonMirror.js, scripts/render-instagram-reel.mjs).
+// Se os números de lá mudarem, mudar aqui também.
+const FEED_W = 1080, FEED_H = 1350;
+const FEED_MIN_PX = 40; // tamanho mínimo da foto no quadro (px de referência do Feed), mesmo papel de REEL_MIN_PX
+// 01/12/2026 — diferente do Reel (RH_PADRAO.oculta=true — nada aparece
+// até Roberto digitar algo), o Feed SEMPRE teve manchete automática
+// visível por padrão (moldura amarela com o título real). O editor abre
+// já refletindo esse estado real (oculta:false, estilo:'moldura',
+// cor_fundo igual a MOLDURA_YELLOW em core/instagram_image.js), pra não
+// surpreender Roberto com uma prévia diferente do que já está no ar.
+const FEED_HEADLINE_PADRAO = { oculta: false, texto: '', maiusculas: true, tamanho: null, largura: null, x: null, y: null, cor: '#000000', cor_destaque: '#f28c22', fonte: 'inter', estilo: 'moldura', cor_fundo: '#F7FA14', highlights: null };
+const FEED_FRAME_INSET = 108; // moldura + passe-partout até a foto real
+const FEED_PHOTO = { x: FEED_FRAME_INSET, y: FEED_FRAME_INSET, w: FEED_W - FEED_FRAME_INSET * 2, h: FEED_H - FEED_FRAME_INSET * 2 }; // 864x1134 — SEMPRE fixa, nunca move/redimensiona (sem "rect" livre como no Reel)
+const FEED_BORDA_MARGEM = 55, FEED_BORDA_ESPESSURA = 18;
+const FEED_MOLDURA_WIDTH = Math.round(FEED_PHOTO.w * 0.91);
+const FEED_MOLDURA_BOTTOM_REL = Math.round(FEED_PHOTO.h * 0.575); // relativo ao topo da janela da foto
+const FEED_ICON_TOP_REL = Math.round(FEED_PHOTO.h * 26 / 1704);   // mesma fração do Reel sobre a própria altura
+const FEED_ICON_HEIGHT = Math.round(FEED_PHOTO.h * 145 / 1704);
+const FEED_WORDMARK_GAP = Math.round(FEED_ICON_HEIGHT * 28 / 145);
+const FEED_WORDMARK_SIZE = Math.max(1, Math.round(FEED_ICON_HEIGHT * 22 / 145));
+const FEED_BADGE_TOP_REL = FEED_ICON_TOP_REL + FEED_ICON_HEIGHT + FEED_WORDMARK_GAP + Math.round(FEED_WORDMARK_SIZE * 1.3) + 50;
+// Cores/labels — cópia verbatim de BADGE_LABELS/BADGE_COLORS/BADGE_ALIASES
+// em core/instagram_image.js (que por sua vez copia de CORES_CAT/CATS em
+// public/js/ovc-cards.js — nunca inventadas aqui).
+const FEED_BADGE_LABELS = { 'brasil-on':'Brasil On', politica:'Política', economia:'Economia', financas:'Finanças', negocios:'Negócios', tecnologia:'Tecnologia', internacional:'Internacional', industria:'Indústria', familia:'Família', esportes:'Esportes', colunistas:'Colunistas' };
+const FEED_BADGE_COLORS = { 'brasil-on':'#0f172a', politica:'#dc2626', economia:'#2563eb', financas:'#059669', negocios:'#7c3aed', tecnologia:'#6366f1', internacional:'#dc2626', industria:'#ea580c', familia:'#db2777', esportes:'#16a34a', colunistas:'#b8860b' };
+const FEED_BADGE_ALIASES = { tributos:'economia', tributacao:'economia', regulacao:'economia', investimentos:'financas', seguros:'financas', mercados:'financas', parcerias:'negocios', vc:'colunistas', saude:'brasil-on', carreira:'brasil-on', imoveis:'brasil-on', cultura:'brasil-on', religiao:'brasil-on', educacao:'brasil-on', profissoes:'brasil-on', vagas:'brasil-on', concursos:'brasil-on', investigativo:'brasil-on', seguranca:'brasil-on', variedades:'brasil-on', defesa:'brasil-on', esg:'brasil-on' };
+function feedBadgeCategoria(tags) {
+  let list = []; if (Array.isArray(tags)) list = tags; else { try { list = JSON.parse(tags || '[]'); } catch (_) { list = []; } }
+  list = list.map(t => String(t || '').trim().toLowerCase()).filter(Boolean);
+  if (list.includes('colunistas') || list.includes('vc')) return 'colunistas';
+  const first = list[0] || '';
+  const canon = FEED_BADGE_LABELS[first] ? first : (FEED_BADGE_ALIASES[first] || first);
+  return FEED_BADGE_LABELS[canon] ? canon : null;
+}
+function FeedEnquadramentoEditor({ post, onDone, onClose }) {
+  const t = post.m.instagram_feed_template || {};
+  const [dims, setDims] = useState(null);
+  const [imgPronto, setImgPronto] = useState(false);
+  const [layout, setLayout] = useState(t.layout || null);
+  const [modo, setModo] = useState('mover');   // 'mover' = mover/redimensionar | 'recortar'
+  const [travar, setTravar] = useState(true);  // manter proporção (sem esticar)
+  const [salvando, setSalvando] = useState('');
+  const tituloOriginal = rhTituloLimpo(post);
+  const [manchete, setManchete] = useState(() => ({ ...FEED_HEADLINE_PADRAO, ...(t.headline || {}), texto: (t.headline?.texto) || tituloOriginal }));
+  const setM = (campos) => setManchete(m => ({ ...m, ...campos }));
+  const [bordaCor, setBordaCor] = useState(t.borda_cor || '#d4af37');
+  const [legenda, setLegenda] = useState(t.caption_preview || '');
+  const mancheteRef = useRef(null);
+  const dragRef = useRef(null);
+  const s = REEL_ED_SCALE; // mesma escala de tela do editor de Reels (0.25)
+
+  // Enquadramento inicial calculado ao abrir, só uma vez — se Roberto
+  // "Resetar" de volta pra esse mesmo valor, o salvar() detecta que nada
+  // mudou e grava layout:null (automático de verdade), nunca fica preso
+  // tentando re-semear de novo (ver salvar() abaixo).
+  const seededRef = useRef(false);
+  const autoInicialRef = useRef(null);
+  useEffect(() => {
+    if (dims && !seededRef.current) {
+      seededRef.current = true;
+      if (!layout) {
+        const seed = { crop: { l: 0, t: 0, r: 0, b: 0 }, rect: { x: FEED_PHOTO.x, y: FEED_PHOTO.y, w: FEED_PHOTO.w, h: FEED_PHOTO.h } };
+        autoInicialRef.current = JSON.stringify(seed);
+        setLayout(seed);
+      }
+    }
+  }, [dims]);
+
+  const clampLayout = (L) => {
+    const c = { ...L.crop }, r = { ...L.rect };
+    ['l', 't', 'r', 'b'].forEach(k => { c[k] = Math.max(0, Math.min(0.9, c[k])); });
+    if (c.l + c.r > 0.95) c.r = 0.95 - c.l;
+    if (c.t + c.b > 0.95) c.b = 0.95 - c.t;
+    r.w = Math.max(FEED_MIN_PX, Math.min(4320, r.w)); r.h = Math.max(FEED_MIN_PX, Math.min(4320, r.h));
+    r.x = Math.max(-4320 + 1, Math.min(FEED_W - 1, r.x)); r.y = Math.max(-4320 + 1, Math.min(FEED_H - 1, r.y));
+    return { crop: c, rect: r };
+  };
+
+  const onMove = useCallback((e) => {
+    const d = dragRef.current; if (!d) return;
+    const dx = (e.clientX - d.px) / s, dy = (e.clientY - d.py) / s;
+    const { rect: R, crop: C } = d.start;
+    const r = { ...R }, c = { ...C };
+    const h = d.handle;
+    if (d.modo === 'mover') {
+      if (h === 'body') { r.x = R.x + dx; r.y = R.y + dy; }
+      else {
+        const a = R.w / R.h;
+        if (h.includes('e')) r.w = R.w + dx;
+        if (h.includes('w')) { r.w = R.w - dx; }
+        if (h.includes('s')) r.h = R.h + dy;
+        if (h.includes('n')) { r.h = R.h - dy; }
+        r.w = Math.max(FEED_MIN_PX, r.w); r.h = Math.max(FEED_MIN_PX, r.h);
+        if (d.travar) {
+          if (h === 'n' || h === 's') { r.w = r.h * a; r.x = R.x + (R.w - r.w) / 2; }
+          else if (h === 'e' || h === 'w') { r.h = r.w / a; r.y = R.y + (R.h - r.h) / 2; }
+          else { r.h = r.w / a; }
+        }
+        if (h.includes('w')) r.x = R.x + R.w - r.w;
+        if (h.includes('n')) r.y = R.y + R.h - r.h;
+      }
+    } else {
+      // Recortar: a escala da foto não muda — só esconde/mostra um lado.
+      const mw = R.w / (1 - C.l - C.r), mh = R.h / (1 - C.t - C.b);
+      if (h === 'body') {
+        let fx = -dx / mw, fy = -dy / mh;
+        fx = Math.max(-C.l, Math.min(C.r, fx)); fy = Math.max(-C.t, Math.min(C.b, fy));
+        c.l = C.l + fx; c.r = C.r - fx; c.t = C.t + fy; c.b = C.b - fy;
+      } else {
+        if (h.includes('w')) { let v = Math.max(-C.l * mw, Math.min(R.w - FEED_MIN_PX, dx)); c.l = C.l + v / mw; r.x = R.x + v; r.w = R.w - v; }
+        if (h.includes('e')) { let v = Math.max(-C.r * mw, Math.min(R.w - FEED_MIN_PX, -dx)); c.r = C.r + v / mw; r.w = R.w - v; }
+        if (h.includes('n')) { let v = Math.max(-C.t * mh, Math.min(R.h - FEED_MIN_PX, dy)); c.t = C.t + v / mh; r.y = R.y + v; r.h = R.h - v; }
+        if (h.includes('s')) { let v = Math.max(-C.b * mh, Math.min(R.h - FEED_MIN_PX, -dy)); c.b = C.b + v / mh; r.h = R.h - v; }
+      }
+    }
+    setLayout(clampLayout({ crop: c, rect: r }));
+  }, [s]);
+  const onUp = useCallback(() => { dragRef.current = null; window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerup', onUp); }, [onMove]);
+  const iniciar = (handle) => (e) => {
+    if (!layout) return;
+    e.preventDefault(); e.stopPropagation();
+    dragRef.current = { handle, px: e.clientX, py: e.clientY, start: layout, modo, travar };
+    window.addEventListener('pointermove', onMove); window.addEventListener('pointerup', onUp);
+  };
+  useEffect(() => () => { window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerup', onUp); }, [onMove, onUp]);
+
+  // Arrastar a manchete (em coordenadas do Feed 1080x1350).
+  const arrastarManchete = (e) => {
+    const el = mancheteRef.current; if (!el) return;
+    e.preventDefault(); e.stopPropagation();
+    const x0 = (el.offsetLeft + el.offsetWidth / 2) / s, y0 = el.offsetTop / s;
+    const px = e.clientX, py = e.clientY;
+    const mv = (ev) => {
+      const x = Math.round(Math.max(0, Math.min(FEED_W, x0 + (ev.clientX - px) / s)));
+      const y = Math.round(Math.max(0, Math.min(FEED_H - 20, y0 + (ev.clientY - py) / s)));
+      setM({ x, y });
+    };
+    const up = () => { window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up); };
+    window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up);
+  };
+
+  const presetPreencher = () => {
+    if (!dims) return;
+    const c = layout?.crop || { l: 0, t: 0, r: 0, b: 0 };
+    const cw = dims.width * (1 - c.l - c.r), ch = dims.height * (1 - c.t - c.b), a = cw / ch;
+    if (a > FEED_W / FEED_H) { const w = FEED_H * a; setLayout(clampLayout({ crop: c, rect: { x: (FEED_W - w) / 2, y: 0, w, h: FEED_H } })); }
+    else { const h = FEED_W / a; setLayout(clampLayout({ crop: c, rect: { x: 0, y: (FEED_H - h) / 2, w: FEED_W, h } })); }
+  };
+  const presetInteiro = () => {
+    if (!dims) return;
+    const c = { l: 0, t: 0, r: 0, b: 0 };
+    const a = dims.width / dims.height;
+    if (a >= FEED_W / FEED_H) setLayout(clampLayout({ crop: c, rect: { x: 0, y: 0, w: FEED_W, h: FEED_W / a } }));
+    else setLayout(clampLayout({ crop: c, rect: { x: (FEED_W - FEED_H * a) / 2, y: 0, w: FEED_H * a, h: FEED_H } }));
+  };
+  const centralizar = () => layout && setLayout(clampLayout({ ...layout, rect: { ...layout.rect, x: (FEED_W - layout.rect.w) / 2 } }));
+  const zerarRecorte = () => {
+    if (!layout) return;
+    const { crop: C, rect: R } = layout;
+    const mw = R.w / (1 - C.l - C.r), mh = R.h / (1 - C.t - C.b);
+    setLayout(clampLayout({ crop: { l: 0, t: 0, r: 0, b: 0 }, rect: { x: R.x - C.l * mw, y: R.y - C.t * mh, w: mw, h: mh } }));
+  };
+  // "Resetar" volta pra janela padrão do template (centralizada, sem
+  // recorte) — se Roberto não mexer mais em nada depois disso, salvar()
+  // detecta que bate com o seed original e grava layout:null (automático
+  // de verdade, com recorte inteligente por conteúdo — attention crop,
+  // ver buildCroppedPhoto em core/instagram_image.js — nunca disponível
+  // pro Reel, que não tem esse conceito pra vídeo).
+  const resetarPadrao = () => setLayout({ crop: { l: 0, t: 0, r: 0, b: 0 }, rect: { x: FEED_PHOTO.x, y: FEED_PHOTO.y, w: FEED_PHOTO.w, h: FEED_PHOTO.h } });
+
+  // Controles deslizantes — funcionam mesmo quando a foto está tão grande
+  // que as alças ficam fora da área visível.
+  const setRecorte = (lado, valor) => {
+    if (!layout) return;
+    const { crop: C, rect: R } = layout;
+    const mw = R.w / (1 - C.l - C.r), mh = R.h / (1 - C.t - C.b);
+    const c = { ...C }, r = { ...R };
+    const v = Math.max(0, Math.min(0.9, valor));
+    const d = v - C[lado];
+    if (lado === 'l') { const px = d * mw; if (R.w - px < FEED_MIN_PX) return; c.l = v; r.x = R.x + px; r.w = R.w - px; }
+    if (lado === 'r') { const px = d * mw; if (R.w - px < FEED_MIN_PX) return; c.r = v; r.w = R.w - px; }
+    if (lado === 't') { const px = d * mh; if (R.h - px < FEED_MIN_PX) return; c.t = v; r.y = R.y + px; r.h = R.h - px; }
+    if (lado === 'b') { const px = d * mh; if (R.h - px < FEED_MIN_PX) return; c.b = v; r.h = R.h - px; }
+    if (c.l + c.r > 0.95 || c.t + c.b > 0.95) return;
+    setLayout(clampLayout({ crop: c, rect: r }));
+  };
+  const setTamanho = (novaLargura) => {
+    if (!layout) return;
+    const R = layout.rect, k = Math.max(FEED_MIN_PX, novaLargura) / R.w;
+    const w = R.w * k, h = R.h * k;
+    setLayout(clampLayout({ ...layout, rect: { x: R.x + (R.w - w) / 2, y: R.y, w, h } }));
+  };
+  const setPos = (eixo, v) => layout && setLayout(clampLayout({ ...layout, rect: { ...layout.rect, [eixo]: v } }));
+
+  // 01/12/2026 — diferente do Reel (headline:null do backend SEMPRE SOME
+  // de novo porque RH_PADRAO.oculta é true e lá "oculta" vira null,
+  // automático-visível): o Feed sempre teve manchete automática VISÍVEL
+  // por padrão — "esconder" aqui só funciona de verdade se salvar
+  // {oculta:true} de propósito, nunca null (null = volta pro automático e
+  // MOSTRA de novo). "sem mudança nenhuma desde que abriu" continua
+  // contando como automático (grava null), igual ao layout acima.
+  const mancheteSeedRef = useRef(JSON.stringify({ ...FEED_HEADLINE_PADRAO, texto: '' }));
+  const mancheteParaSalvar = () => {
+    const m = manchete;
+    const normalizado = { ...m, texto: (m.texto || '').trim() === tituloOriginal ? '' : (m.texto || '').trim() };
+    if (JSON.stringify(normalizado) === mancheteSeedRef.current) return null;
+    return normalizado;
+  };
+
+  const salvar = async (automatico) => {
+    const msg = automatico ? 'Voltar para a montagem automática do sistema e remontar a foto?' : 'Aplicar este enquadramento e remontar a foto?';
+    if (!confirm(msg)) return;
+    setSalvando(automatico ? 'Voltando ao automático...' : 'Montando...');
+    try {
+      const soLayout = !t.layout && autoInicialRef.current && JSON.stringify(layout) === autoInicialRef.current;
+      const L = (automatico || soLayout) ? null : {
+        crop: { l: +layout.crop.l.toFixed(4), t: +layout.crop.t.toFixed(4), r: +layout.crop.r.toFixed(4), b: +layout.crop.b.toFixed(4) },
+        rect: { x: Math.round(layout.rect.x), y: Math.round(layout.rect.y), w: Math.round(layout.rect.w / 2) * 2, h: Math.round(layout.rect.h / 2) * 2 }
+      };
+      const r = await fetch('/api/manage', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-admin-password': ADMIN_PASS }, body: JSON.stringify({ action: 'feed_set_adjustments', post_id: post.id, layout: L, headline: mancheteParaSalvar(), borda_cor: bordaCor, caption_override: legenda.trim() || null }) });
+      const d = await r.json();
+      if (!d.ok) {
+        const erros = { materia_ja_publicada_no_instagram: 'Esta matéria já foi publicada no Instagram.', enquadramento_invalido: 'Enquadramento inválido — use "Resetar" e tente de novo.' };
+        alert('❌ ' + (erros[d.error] || d.error || 'falha ao montar'));
+        return;
+      }
+      if (d.metrics && onDone) onDone(d.metrics);
+      if (!automatico && onClose) onClose();
+    } catch (e) { alert('❌ Erro: ' + e.message); }
+    finally { setSalvando(''); }
+  };
+  const restaurarLegenda = () => setLegenda('');
+
+  if (!post.imagem) return <div style={{ fontSize: 12, color: 'var(--t3)' }}>Imagem original não disponível para ajustar.</div>;
+
+  const P = REEL_ED_PAD, FW = FEED_W * s, FH = FEED_H * s;
+  const L = layout;
+  const mediaBox = L ? (() => {
+    const mw = L.rect.w / (1 - L.crop.l - L.crop.r), mh = L.rect.h / (1 - L.crop.t - L.crop.b);
+    return { mw, mh, mx: L.rect.x - L.crop.l * mw, my: L.rect.y - L.crop.t * mh };
+  })() : null;
+  const midia = (key, extra) => post.imagem && <img key={key} src={post.imagem}
+    onLoad={e => { if (!dims) setDims({ width: e.target.naturalWidth, height: e.target.naturalHeight }); setImgPronto(true); }}
+    style={{ width: '100%', height: '100%', objectFit: 'fill', display: 'block', pointerEvents: 'none', ...extra }} />;
+  // camada da foto (em coordenadas do Feed, +P de margem), com recorte
+  const camada = (key, extraWrap) => L && mediaBox && (
+    <div style={{ position: 'absolute', left: P + L.rect.x * s, top: P + L.rect.y * s, width: L.rect.w * s, height: L.rect.h * s, overflow: 'hidden', ...extraWrap }}>
+      <div style={{ position: 'absolute', left: (mediaBox.mx - L.rect.x) * s, top: (mediaBox.my - L.rect.y) * s, width: mediaBox.mw * s, height: mediaBox.mh * s }}>{midia(key)}</div>
+    </div>
+  );
+  const catBadge = feedBadgeCategoria(post.user_tags);
+  const iconScale = (FEED_ICON_HEIGHT * s) / 82;
+  const handles = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
+  const posHandle = (h) => ({ left: h.includes('w') ? -6 : h.includes('e') ? 'calc(100% - 6px)' : 'calc(50% - 6px)', top: h.includes('n') ? -6 : h.includes('s') ? 'calc(100% - 6px)' : 'calc(50% - 6px)', cursor: (h === 'n' || h === 's') ? 'ns-resize' : (h === 'e' || h === 'w') ? 'ew-resize' : (h === 'nw' || h === 'se') ? 'nwse-resize' : 'nesw-resize' });
+  const btn = { fontSize: 11 };
+  const pct = (v) => Math.round(v * 100) + '%';
+
+  return (
+    <div style={{ border: '1px solid var(--border)', borderRadius: 10, padding: 12, marginTop: 10 }}>
+      <style>{"@font-face{font-family:'OVCInter';src:url(/assets/fonts/Inter-Variable.ttf) format('truetype');font-weight:100 900;}@font-face{font-family:'RHAnton';src:url(/assets/fonts/Anton.ttf) format('truetype');}@font-face{font-family:'RHOswaldBold';src:url(/assets/fonts/OswaldBold.ttf) format('truetype');}@font-face{font-family:'RHMontserratExtraBold';src:url(/assets/fonts/MontserratExtraBold.ttf) format('truetype');}@font-face{font-family:'RHPoppinsExtraBold';src:url(/assets/fonts/PoppinsExtraBold.ttf) format('truetype');}"}</style>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, gap: 8, flexWrap: 'wrap' }}>
+        <div style={{ fontSize: 12, fontWeight: 700 }}>✂️ Ajustar foto, manchete e borda do Feed</div>
+        {onClose && <button type="button" className="btn btn-secondary btn-sm" onClick={onClose}>Fechar</button>}
+      </div>
+      <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', alignItems: 'flex-start' }}>
+        <div style={{ position: 'relative', width: FW + 2 * P, height: FH + 2 * P, background: '#1e1e24', borderRadius: 8, overflow: 'hidden', touchAction: 'none', userSelect: 'none', flexShrink: 0 }}>
+          {!L && <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#aaa', fontSize: 12 }}>Carregando foto...<div style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', opacity: 0 }}>{midia('probe')}</div></div>}
+          {/* foto inteira, apagada — o que sai do quadro é cortado */}
+          {camada('fora', { opacity: 0.3 })}
+          {/* quadro do Feed */}
+          <div style={{ position: 'absolute', left: P, top: P, width: FW, height: FH, overflow: 'hidden', background: 'linear-gradient(to bottom,#fff 0%,#f4f4f4 12.5%,#ccc 25%,#7b7979 37.5%,#433e40 46.9%,#272224 56.25%,#1d181a 65.6%,#181617 75%,#141213 81.25%,#141213 100%)' }}>
+            {L && mediaBox && (
+              <div style={{ position: 'absolute', left: L.rect.x * s, top: L.rect.y * s, width: L.rect.w * s, height: L.rect.h * s, overflow: 'hidden' }}>
+                <div style={{ position: 'absolute', left: (mediaBox.mx - L.rect.x) * s, top: (mediaBox.my - L.rect.y) * s, width: mediaBox.mw * s, height: mediaBox.mh * s }}>{midia('dentro')}</div>
+              </div>
+            )}
+            {L && post.imagem && !imgPronto && (
+              <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(0,0,0,.55)', color: '#fff', fontSize: 12, textAlign: 'center', padding: 10, pointerEvents: 'none' }}>
+                ⏳ Carregando a foto...
+              </div>
+            )}
+            {/* sombra leve atrás do header (igual ao template real — fixa, não acompanha a foto) */}
+            <div style={{ position: 'absolute', left: 0, top: 0, width: '100%', height: (FEED_ICON_TOP_REL + FEED_ICON_HEIGHT + FEED_WORDMARK_GAP + FEED_WORDMARK_SIZE * 1.3 + 70) * s, background: 'linear-gradient(to bottom, rgba(0,0,0,.36), rgba(0,0,0,.10) 75%, rgba(0,0,0,0))', pointerEvents: 'none' }} />
+            {/* ícone do topo — recorte real do asset (301x82 -> altura real do ícone), SEMPRE fixo */}
+            <div style={{ position: 'absolute', left: FEED_W * s / 2 - (301 * iconScale) / 2, top: FEED_ICON_TOP_REL * s, width: 301 * iconScale, height: FEED_ICON_HEIGHT * s, backgroundImage: 'url(/assets/ig-top-brand-ovc.png)', backgroundSize: `${301 * iconScale}px ${140 * iconScale}px`, backgroundPosition: '0 0', pointerEvents: 'none' }} />
+            <div style={{ position: 'absolute', left: 0, top: (FEED_ICON_TOP_REL + FEED_ICON_HEIGHT + FEED_WORDMARK_GAP) * s, width: '100%', textAlign: 'center', color: '#fff', fontWeight: 800, fontSize: FEED_WORDMARK_SIZE * s, fontFamily: "'OVCInter',Arial,sans-serif", pointerEvents: 'none' }}>O VALOR CAPITAL</div>
+            {/* flag de categoria, SEMPRE fixa */}
+            {catBadge && <div style={{ position: 'absolute', left: 46 * s, top: FEED_BADGE_TOP_REL * s, padding: `${4 * s}px ${10 * s}px`, borderRadius: 999, background: FEED_BADGE_COLORS[catBadge], color: '#fff', fontWeight: 700, fontSize: Math.max(8, 10 * s), textTransform: 'uppercase', pointerEvents: 'none' }}>{FEED_BADGE_LABELS[catBadge]}</div>}
+          </div>
+          {/* borda da foto — cor trocável, sempre por cima de tudo */}
+          <div style={{ position: 'absolute', left: P + FEED_BORDA_MARGEM * s, top: P + FEED_BORDA_MARGEM * s, width: FW - 2 * FEED_BORDA_MARGEM * s, height: FH - 2 * FEED_BORDA_MARGEM * s, border: `${FEED_BORDA_ESPESSURA * s}px solid ${bordaCor}`, boxSizing: 'border-box', pointerEvents: 'none' }} />
+          {/* contorno arrastável + alças */}
+          {L && (
+            <div onPointerDown={iniciar('body')} style={{ position: 'absolute', left: P + L.rect.x * s, top: P + L.rect.y * s, width: L.rect.w * s, height: L.rect.h * s, outline: modo === 'recortar' ? '2px dashed #38bdf8' : '2px solid #38bdf8', cursor: modo === 'recortar' ? 'grab' : 'move' }}>
+              {handles.map(h => <div key={h} onPointerDown={iniciar(h)} style={{ position: 'absolute', width: 12, height: 12, background: '#fff', border: '2px solid #38bdf8', borderRadius: modo === 'recortar' ? 2 : 6, ...posHandle(h) }} />)}
+            </div>
+          )}
+          {/* manchete — por cima de tudo, arrastável */}
+          {(() => {
+            const prev = rhManchetePrevia(tituloOriginal, manchete);
+            if (!prev) return null;
+            const boxW = prev.boxW;
+            const cx = manchete.x != null ? manchete.x : FEED_W / 2;
+            const pos = prev.moldura
+              ? { bottom: (FEED_H - (manchete.y != null ? manchete.y : FEED_MOLDURA_BOTTOM_REL)) * s }
+              : (manchete.y != null ? { top: manchete.y * s } : { bottom: (FEED_H - FEED_MOLDURA_BOTTOM_REL) * s });
+            return (
+              <div style={{ position: 'absolute', left: P, top: P, width: FW, height: FH, overflow: 'hidden', pointerEvents: 'none' }}>
+                <div ref={mancheteRef} onPointerDown={arrastarManchete} title="Arraste para mudar a posição da manchete"
+                  style={{ position: 'absolute', left: (cx - boxW / 2) * s, width: boxW * s, ...pos, pointerEvents: 'auto', cursor: 'move', textAlign: 'center', boxSizing: 'border-box', outline: '1px dashed rgba(242,140,34,.8)', outlineOffset: 2,
+                    ...(prev.moldura ? { background: manchete.cor_fundo, borderRadius: 20 * s, padding: (28 * s) + 'px ' + (36 * s) + 'px' } : {}) }}>
+                  <div style={{ fontFamily: prev.font.family, fontWeight: prev.font.weight, fontSize: prev.fontSize * s, lineHeight: 1.18, whiteSpace: 'nowrap' }}>
+                    {prev.linhas.map((ln, i) => <div key={i}>{ln.map((t, j) => <React.Fragment key={j}>{j ? ' ' : ''}<span style={{ color: t.cor }}>{t.w}</span></React.Fragment>)}</div>)}
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+        </div>
+        <div style={{ flex: '1 1 220px', minWidth: 200, display: 'flex', flexDirection: 'column', gap: 8, fontSize: 12 }}>
+          <div style={{ display: 'flex', gap: 6 }}>
+            <button type="button" className={'btn btn-sm ' + (modo === 'mover' ? 'btn-primary' : 'btn-secondary')} onClick={() => setModo('mover')}>↔️ Mover / tamanho</button>
+            <button type="button" className={'btn btn-sm ' + (modo === 'recortar' ? 'btn-primary' : 'btn-secondary')} onClick={() => setModo('recortar')}>✂️ Recortar</button>
+          </div>
+          <div style={{ color: 'var(--t3)', fontSize: 11, lineHeight: 1.45 }}>
+            {modo === 'mover'
+              ? 'Arraste a foto para mover. Puxe as alças para aumentar ou diminuir — ex.: puxe a alça de baixo para aumentar a altura mantendo o topo no lugar.'
+              : 'Puxe uma alça para cortar só aquele lado (ex.: só a lateral direita). Arraste o meio para escolher qual parte da foto aparece dentro do recorte.'}
+            {' '}O que ficar fora do quadro dourado é cortado.
+          </div>
+          <label style={{ display: 'flex', gap: 6, alignItems: 'center', cursor: 'pointer' }}>
+            <input type="checkbox" checked={travar} onChange={e => setTravar(e.target.checked)} /> Manter proporção (sem esticar)
+          </label>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <button type="button" className="btn btn-secondary btn-sm" style={btn} onClick={presetPreencher}>Preencher quadro</button>
+            <button type="button" className="btn btn-secondary btn-sm" style={btn} onClick={presetInteiro}>Foto inteira no topo</button>
+            <button type="button" className="btn btn-secondary btn-sm" style={btn} onClick={centralizar}>Centralizar</button>
+            <button type="button" className="btn btn-secondary btn-sm" style={btn} onClick={zerarRecorte}>Tirar recortes</button>
+            <button type="button" className="btn btn-secondary btn-sm" style={btn} onClick={resetarPadrao}>Resetar</button>
+          </div>
+          {L && <div style={{ fontSize: 11, color: 'var(--t3)', fontFamily: 'monospace' }}>
+            Recorte — esq {pct(L.crop.l)} · cima {pct(L.crop.t)} · dir {pct(L.crop.r)} · baixo {pct(L.crop.b)}<br />
+            Posição — x {Math.round(L.rect.x)} · y {Math.round(L.rect.y)} · {Math.round(L.rect.w)}×{Math.round(L.rect.h)} (quadro 1080×1350)
+          </div>}
+          {L && (() => {
+            const linha = { display: 'grid', gridTemplateColumns: '92px 1fr 46px', gap: 6, alignItems: 'center', fontSize: 11 };
+            const sl = (rotulo, valor, min, max, step, onChange, fmt) => (
+              <label style={linha}><span>{rotulo}</span>
+                <input type="range" min={min} max={max} step={step} value={valor} onChange={e => onChange(Number(e.target.value))} />
+                <span style={{ fontFamily: 'monospace', textAlign: 'right' }}>{fmt(valor)}</span></label>
+            );
+            const p100 = (v) => Math.round(v * 100) + '%';
+            const px = (v) => Math.round(v);
+            return (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4, borderTop: '1px solid var(--border)', paddingTop: 8 }}>
+                {sl('Cortar esquerda', L.crop.l, 0, 0.6, 0.005, v => setRecorte('l', v), p100)}
+                {sl('Cortar direita', L.crop.r, 0, 0.6, 0.005, v => setRecorte('r', v), p100)}
+                {sl('Cortar em cima', L.crop.t, 0, 0.6, 0.005, v => setRecorte('t', v), p100)}
+                {sl('Cortar embaixo', L.crop.b, 0, 0.6, 0.005, v => setRecorte('b', v), p100)}
+                {sl('Tamanho (largura)', L.rect.w, 200, 3000, 2, setTamanho, px)}
+                {sl('Posição horizontal', L.rect.x, -2500, 1000, 2, v => setPos('x', v), px)}
+                {sl('Posição vertical', L.rect.y, -2500, 1250, 2, v => setPos('y', v), px)}
+              </div>
+            );
+          })()}
+          <div style={{ borderTop: '1px solid var(--border)', paddingTop: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <div style={{ fontWeight: 700 }}>📰 Manchete do Feed</div>
+            <label style={{ display: 'flex', gap: 6, alignItems: 'center', cursor: 'pointer', fontSize: 11 }}>
+              <input type="checkbox" checked={manchete.oculta} onChange={e => setM({ oculta: e.target.checked })} /> Sem manchete (esconder)
+            </label>
+            {!manchete.oculta && <>
+              <textarea className="form-input" rows={3} style={{ fontSize: 12 }} value={manchete.texto} onChange={e => setM({ texto: e.target.value })} placeholder="Texto da manchete" />
+              <div style={{ fontSize: 11, color: 'var(--t3)', lineHeight: 1.45 }}>Coloque <strong>*asteriscos*</strong> em volta das palavras que devem sair na cor de destaque (ex.: <code>PM *MATA* ATIRADOR</code>). Sem asteriscos, o sistema escolhe 1 palavra. Arraste a manchete no quadro para mudar a posição.</div>
+              <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', fontSize: 11 }}>
+                <label style={{ display: 'flex', gap: 4, alignItems: 'center' }}>Texto <input type="color" value={manchete.cor} onChange={e => setM({ cor: e.target.value })} /></label>
+                <label style={{ display: 'flex', gap: 4, alignItems: 'center' }}>Destaque <input type="color" value={manchete.cor_destaque} onChange={e => setM({ cor_destaque: e.target.value })} /></label>
+                <label style={{ display: 'flex', gap: 4, alignItems: 'center', cursor: 'pointer' }}><input type="checkbox" checked={manchete.maiusculas} onChange={e => setM({ maiusculas: e.target.checked })} /> MAIÚSCULAS</label>
+              </div>
+              <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', fontSize: 11 }}>
+                <label style={{ display: 'flex', gap: 4, alignItems: 'center' }}>Fonte
+                  <select className="form-input" style={{ fontSize: 11, padding: '2px 4px' }} value={manchete.fonte} onChange={e => setM({ fonte: e.target.value })}>
+                    {Object.entries(RH_FONTS).map(([k, f]) => <option key={k} value={k}>{f.label}</option>)}
+                  </select>
+                </label>
+                <div style={{ display: 'flex', gap: 4 }}>
+                  <button type="button" className={'btn btn-sm ' + (manchete.estilo !== 'moldura' ? 'btn-primary' : 'btn-secondary')} style={btn} onClick={() => setM({ estilo: 'texto' })}>Texto puro</button>
+                  <button type="button" className={'btn btn-sm ' + (manchete.estilo === 'moldura' ? 'btn-primary' : 'btn-secondary')} style={btn} onClick={() => setM({ estilo: 'moldura' })}>Moldura colorida</button>
+                </div>
+                {manchete.estilo === 'moldura' && <label style={{ display: 'flex', gap: 4, alignItems: 'center' }}>Fundo <input type="color" value={manchete.cor_fundo} onChange={e => setM({ cor_fundo: e.target.value })} /></label>}
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <div style={{ fontSize: 11, color: 'var(--t3)' }}>Destaques por frase (opcional) — cada frase sai na cor escolhida. Sem nenhuma aqui, valem os <strong>*asteriscos*</strong> ou o destaque automático de 1 palavra.</div>
+                {(manchete.highlights || []).map((hl, i) => (
+                  <div key={i} style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                    <input className="form-input" style={{ fontSize: 11, flex: 1 }} value={hl.phrase} placeholder="frase a destacar"
+                      onChange={e => setM({ highlights: (manchete.highlights || []).map((x, j) => j === i ? { ...x, phrase: e.target.value } : x) })} />
+                    <input type="color" value={hl.color} onChange={e => setM({ highlights: (manchete.highlights || []).map((x, j) => j === i ? { ...x, color: e.target.value } : x) })} />
+                    <button type="button" className="btn btn-secondary btn-sm" style={btn} onClick={() => setM({ highlights: (manchete.highlights || []).filter((_, j) => j !== i) })}>✕</button>
+                  </div>
+                ))}
+                {(manchete.highlights || []).length < 8 && <button type="button" className="btn btn-secondary btn-sm" style={btn} onClick={() => setM({ highlights: [...(manchete.highlights || []), { phrase: '', color: '#f28c22' }] })}>+ Destaque por frase</button>}
+              </div>
+              {(() => {
+                const linha = { display: 'grid', gridTemplateColumns: '92px 1fr 56px', gap: 6, alignItems: 'center', fontSize: 11 };
+                const prev = rhManchetePrevia(tituloOriginal, manchete);
+                return (<>
+                  <label style={linha}><span>Tamanho da letra</span>
+                    <input type="range" min={20} max={120} step={1} value={manchete.tamanho || (prev ? prev.fontSize : 42)} onChange={e => setM({ tamanho: Number(e.target.value) })} />
+                    <span style={{ fontFamily: 'monospace', textAlign: 'right' }}>{manchete.tamanho ? manchete.tamanho + 'px' : 'auto'}</span></label>
+                  <label style={linha}><span>Largura</span>
+                    <input type="range" min={300} max={1040} step={10} value={manchete.largura || FEED_MOLDURA_WIDTH} onChange={e => setM({ largura: Number(e.target.value) })} />
+                    <span style={{ fontFamily: 'monospace', textAlign: 'right' }}>{manchete.largura || FEED_MOLDURA_WIDTH}</span></label>
+                </>);
+              })()}
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <button type="button" className="btn btn-secondary btn-sm" style={btn} onClick={() => setM({ tamanho: null, largura: null })}>Tamanho automático</button>
+                <button type="button" className="btn btn-secondary btn-sm" style={btn} onClick={() => setM({ x: null, y: null })}>Posição padrão</button>
+                <button type="button" className="btn btn-secondary btn-sm" style={btn} onClick={() => setManchete({ ...FEED_HEADLINE_PADRAO, texto: tituloOriginal })}>Restaurar manchete original</button>
+              </div>
+            </>}
+            <div style={{ fontSize: 11, color: 'var(--t3)' }}>A manchete é aplicada ao clicar em "Aplicar e remontar". A prévia aqui é aproximada.</div>
+            <div style={{ borderTop: '1px solid var(--border)', paddingTop: 8, marginTop: 4, display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <div style={{ fontWeight: 700 }}>🖼️ Borda da foto</div>
+              <div style={{ fontSize: 11, color: 'var(--t3)' }}>Borda fininha ao redor de todo post do Feed (padrão do OVC) — mesma largura e posição sempre, só a cor muda aqui.</div>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                {[['Laranja', '#f28c22'], ['Azul', '#3b82f6'], ['Amarelo', '#eab308'], ['Preto', '#000000'], ['Branco', '#ffffff'], ['Dourado', '#d4af37']].map(([label, cor]) => (
+                  <button key={cor} type="button" className={'btn btn-sm ' + (bordaCor.toLowerCase() === cor ? 'btn-primary' : 'btn-secondary')} style={{ ...btn, display: 'flex', gap: 4, alignItems: 'center' }} onClick={() => setBordaCor(cor)}>
+                    <span style={{ width: 12, height: 12, borderRadius: '50%', background: cor, border: '1px solid var(--border)', display: 'inline-block' }} />{label}
+                  </button>
+                ))}
+                <label style={{ display: 'flex', gap: 4, alignItems: 'center', fontSize: 11 }}>Outra <input type="color" value={bordaCor} onChange={e => setBordaCor(e.target.value)} /></label>
+              </div>
+            </div>
+          </div>
+          <div style={{ borderTop: '1px solid var(--border)', paddingTop: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <div style={{ fontWeight: 700 }}>📝 Legenda do Instagram</div>
+            <textarea value={legenda} onChange={e => setLegenda(e.target.value)} rows={5} className="form-input" style={{ width: '100%', fontSize: 12, fontFamily: 'monospace', resize: 'vertical' }} />
+            <button type="button" className="btn btn-secondary btn-sm" style={{ ...btn, width: 'fit-content' }} disabled={!!salvando} onClick={restaurarLegenda}>📝 Restaurar legenda original</button>
+          </div>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
+            <button type="button" className="btn btn-primary btn-sm" disabled={!L || !!salvando} onClick={() => salvar(false)}>✅ Aplicar e remontar</button>
+            {t.layout && <button type="button" className="btn btn-secondary btn-sm" disabled={!!salvando} onClick={() => salvar(true)}>Voltar ao automático</button>}
+          </div>
+          {salvando && <div style={{ fontSize: 11, color: 'var(--yellow)' }}>⏳ {salvando}</div>}
+        </div>
+      </div>
+    </div>
+  );
+}
+// 01/12/2026 — Roberto: "EU QUERO IDENTICO AO QUE TENHO DOS REELS" — até aqui
+// o ajuste/aprovação do Feed só existia na tela dedicada Instagram → Fila do
+// Feed; a tela onde ele de fato trabalha o dia a dia (Postagens → Editar
+// Post) só tinha o bloco de vídeo/Reels (ReelMontagemPanel), zero menção ao
+// Feed — por isso parecia que "nada mudou": o Feed nunca aparecia onde ele
+// está olhando. Este painel espelha a Fila do Feed, mas embutido direto no
+// modal de edição, com a mesma prévia real (image_url) e o mesmo
+// FeedEnquadramentoEditor pra ajustar.
+function FeedPainelEdicao({ post, onMetrics }) {
+  const [busy, setBusy] = useState(false);
+  const [ajustando, setAjustando] = useState(false);
+  const m = metricsObj(post);
+  const t = m.instagram_feed_template || null;
+  const ig = m.instagram || null;
+  const jaPublicado = !!ig?.ig_id && !String(ig.ig_id).startsWith('processing:');
+
+  const chamar = async (action, extra) => {
+    setBusy(true);
+    try {
+      const r = await fetch('/api/manage', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-admin-password': ADMIN_PASS }, body: JSON.stringify({ action, post_id: post.id, ...(extra || {}) }) });
+      const d = await r.json();
+      if (!d.ok) { alert('❌ ' + (d.error || 'falha')); return; }
+      if (d.metrics && onMetrics) onMetrics(d.metrics);
+    } catch (e) { alert('❌ Erro de conexão: ' + e.message); }
+    finally { setBusy(false); }
+  };
+
+  if (jaPublicado) {
+    return <div style={{ fontSize: 12, color: '#4ade80' }}>📤 Já publicado no feed do Instagram @{ig.username || '?'}{ig.published_at ? ' · ' + fmt(ig.published_at) : ''}</div>;
+  }
+  if (!t || (t.status !== 'ready' && t.status !== 'error')) {
+    return (
+      <div>
+        <div style={{ fontSize: 12, color: 'var(--t3)', marginBottom: 8 }}>Ainda não tem prévia montada pro feed do Instagram.</div>
+        <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={() => chamar('feed_remontar')}>{busy ? 'Montando...' : '🖼️ Montar prévia do Feed'}</button>
+      </div>
+    );
+  }
+  if (t.status === 'error') {
+    return (
+      <div>
+        <div style={{ fontSize: 12, color: '#f87171', marginBottom: 8 }}>❌ Falha ao montar: {String(t.error || 'sem detalhe').slice(0, 220)}</div>
+        <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={() => chamar('feed_remontar')}>{busy ? 'Tentando...' : '🔄 Tentar de novo'}</button>
+      </div>
+    );
+  }
+  return (
+    <div>
+      <div style={{ display: 'grid', gridTemplateColumns: '90px minmax(0,1fr)', gap: 12, alignItems: 'start', marginBottom: 8 }}>
+        {t.image_url ? <img src={t.image_url} style={{ width: 90, height: 90, objectFit: 'cover', borderRadius: 6, background: '#000' }} /> : <div style={{ width: 90, height: 90, borderRadius: 6, background: 'var(--input)' }} />}
+        <div style={{ fontSize: 11, color: 'var(--t3)', whiteSpace: 'pre-wrap', maxHeight: 70, overflow: 'auto', lineHeight: 1.5 }}>{t.caption_preview}</div>
+      </div>
+      {t.aprovado ? (
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+          <span style={{ fontSize: 12, color: '#60a5fa' }}>✅ Aprovado — esperando a vez de publicar</span>
+          <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={() => chamar('feed_aprovar', { aprovado: false })}>Tirar da fila</button>
+        </div>
+      ) : (
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+          <button type="button" className="btn btn-success btn-sm" disabled={busy} onClick={() => chamar('feed_aprovar', { aprovado: true })}>✅ Aprovar</button>
+          <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={() => setAjustando(v => !v)}>{ajustando ? '✖️ Fechar' : '✂️ Ajustar'}</button>
+          <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={() => chamar('feed_remontar')}>🔄 Remontar</button>
+          <button type="button" className="btn btn-secondary btn-sm" style={{ color: 'var(--red)' }} disabled={busy} onClick={() => { if (confirm('Recusar esta matéria para o feed? Ela nunca mais entra na fila de aprovação.')) chamar('feed_rejeitar'); }}>🚫 Recusar</button>
+        </div>
+      )}
+      {ajustando && <FeedEnquadramentoEditor key={post.id + ':' + (t.prepared_at || '')} post={{ ...post, m }} onDone={(fresh) => { if (fresh && onMetrics) onMetrics(fresh); }} onClose={() => setAjustando(false)} />}
+    </div>
+  );
+}
+function FeedFilaAprovacao() {
+  const [grupos, setGrupos] = useState(null);
+  const [erro, setErro] = useState('');
+  const [busy, setBusy] = useState(null);
+  const [ajustandoId, setAjustandoId] = useState(null);
+  const carregar = async () => {
+    try {
+      const sel = 'id,titulo,imagem,status,published_at,metrics';
+      const { data, error } = await sb.from('posts').select(sel).not('metrics->instagram_feed_template','is',null).order('updated_at',{ascending:false}).limit(200);
+      if (error) throw error;
+      const itens = (data||[]).map(p=>({...p, m: metricsObj(p)}));
+      setGrupos({
+        aguardando: itens.filter(p => p.m.instagram_feed_template?.status==='ready' && p.m.instagram_feed_template?.aprovado!==true),
+        aprovados: itens.filter(p => p.m.instagram_feed_template?.aprovado===true && !p.m.instagram?.ig_id)
+          .sort((a,b)=>(Date.parse(a.m.instagram_feed_template?.aprovado_em||'')||0)-(Date.parse(b.m.instagram_feed_template?.aprovado_em||'')||0)),
+        erro: itens.filter(p => p.m.instagram_feed_template?.status==='error'),
+        publicados: itens.filter(p => p.m.instagram?.ig_id).slice(0,15)
+      });
+      setErro('');
+    } catch(e) { setErro(e.message||String(e)); }
+  };
+  useEffect(()=>{ carregar(); const t=setInterval(carregar,30000); return ()=>clearInterval(t); },[]);
+  const chamar = async (action, post_id, extra) => {
+    setBusy(post_id);
+    try {
+      const r = await fetch('/api/manage', { method:'POST', headers:{'Content-Type':'application/json','x-admin-password':ADMIN_PASS}, body: JSON.stringify({action, post_id, ...(extra||{})}) });
+      const d = await r.json();
+      if (!d.ok) alert('❌ ' + (d.error||'falha'));
+    } catch(e) { alert('❌ Erro de conexão: ' + e.message); }
+    finally { setBusy(null); carregar(); }
+  };
+  const Secao = ({titulo, sub, cor, itens, children}) => (
+    <div className="panel" style={{marginBottom:18}}>
+      <div className="panel-header"><span className="panel-title"><span style={{color:cor}}>●</span> {titulo} <span style={{color:'var(--t3)',fontWeight:400,fontSize:12}}>({itens?itens.length:'…'})</span></span></div>
+      <div style={{padding:'6px 20px 14px'}}>
+        {sub&&<div style={{fontSize:12,color:'var(--t2)',margin:'6px 0 8px'}}>{sub}</div>}
+        {itens&&itens.length===0?<div style={{fontSize:12,color:'var(--t3)',padding:'8px 0'}}>Nada aqui agora.</div>:children}
+      </div>
+    </div>
+  );
+  const linha = {display:'grid',gap:10,alignItems:'center',padding:'9px 0',borderBottom:'1px solid var(--border)',fontSize:13};
+  const g = grupos || {};
+  return (
+    <div>
+      <div className="page-header"><div className="page-title">🖼️ Fila do Feed</div><div className="page-sub">Nada mais publica sozinho no feed do Instagram do OVC. Veja a imagem e a legenda montadas, e aprove, recuse ou peça pra remontar.</div></div>
+      <div className="page-body">
+        {erro&&<div className="alert-banner yellow"><span>❌</span><span>{erro}</span></div>}
+        <Secao titulo="Prontos para você aprovar" cor="#fbbf24" itens={g.aguardando} sub="Imagem e legenda já montadas — do jeito que vão sair no Instagram, com a nossa capa e o template reais. Aprove direto, ou ajuste antes.">
+          {(g.aguardando||[]).map(p=>{ const t=p.m.instagram_feed_template||{}; return (
+            <div key={p.id} style={{padding:'10px 0',borderBottom:'1px solid var(--border)',fontSize:13}}>
+              <div style={{display:'grid',gridTemplateColumns:'120px minmax(0,1fr) auto auto auto auto',gap:12,alignItems:'start'}}>
+                {t.image_url?<img src={t.image_url} style={{width:120,height:120,objectFit:'cover',borderRadius:6,background:'#000'}}/>:<div style={{width:120,height:120,borderRadius:6,background:'var(--input)',display:'flex',alignItems:'center',justifyContent:'center',fontSize:11,color:'var(--t3)',textAlign:'center'}}>sem prévia</div>}
+                <div>
+                  <div style={{fontWeight:700}}>{p.titulo}</div>
+                  <div style={{fontSize:11,color:'var(--t3)',marginTop:6,whiteSpace:'pre-wrap',maxHeight:90,overflow:'auto',lineHeight:1.5}}>{t.caption_preview}</div>
+                  <div style={{fontSize:11,color:'var(--t3)',marginTop:4}}>@{t.username||'?'}{(t.layout||t.headline||t.borda_cor||t.caption_override||t.crop)?' · ajustado manualmente':''}</div>
+                </div>
+                <button className="btn btn-success btn-sm" disabled={busy===p.id} onClick={()=>chamar('feed_aprovar', p.id, {aprovado:true})}>{busy===p.id?'...':'✅ Aprovar'}</button>
+                <button className="btn btn-secondary btn-sm" disabled={busy===p.id} onClick={()=>setAjustandoId(ajustandoId===p.id?null:p.id)}>{ajustandoId===p.id?'✖️ Fechar':'✂️ Ajustar'}</button>
+                <button className="btn btn-secondary btn-sm" disabled={busy===p.id} onClick={()=>chamar('feed_remontar', p.id)}>🔄 Remontar</button>
+                <button className="btn btn-secondary btn-sm" style={{color:'var(--red)'}} disabled={busy===p.id} onClick={()=>{ if(confirm('Recusar esta matéria? Ela nunca mais entra na fila de aprovação do feed.')) chamar('feed_rejeitar', p.id); }}>🚫 Recusar</button>
+              </div>
+              {ajustandoId===p.id && <FeedEnquadramentoEditor key={p.id+':'+(t.prepared_at||'')} post={p} onDone={carregar} onClose={()=>setAjustandoId(null)}/>}
+            </div>
+          ); })}
+        </Secao>
+        <Secao titulo="Aprovados, esperando a vez" cor="#60a5fa" itens={g.aprovados} sub="Já aprovados — saem sozinhos na próxima vez que o feed publicar, do mais antigo aprovado pro mais novo.">
+          {(g.aprovados||[]).map((p,i)=> <div key={p.id} style={{...linha,gridTemplateColumns:'28px minmax(0,1fr) auto'}}><span style={{color:'var(--t3)'}}>{i+1}º</span><span>{p.titulo}</span><button className="btn btn-secondary btn-sm" disabled={busy===p.id} onClick={()=>chamar('feed_aprovar', p.id, {aprovado:false})}>Tirar</button></div>)}
+        </Secao>
+        <Secao titulo="Com erro ao montar" cor="#f87171" itens={g.erro} sub="A imagem/legenda não foram montadas. Tente remontar.">
+          {(g.erro||[]).map(p=>{ const t=p.m.instagram_feed_template||{}; return (
+            <div key={p.id} style={{display:'grid',gridTemplateColumns:'minmax(0,1fr) auto',gap:10,alignItems:'center',padding:'9px 0',borderBottom:'1px solid var(--border)',fontSize:13}}>
+              <span>{p.titulo}<div style={{fontSize:11,color:'#f87171',marginTop:3}}>{String(t.error||'sem detalhe').slice(0,220)}</div></span>
+              <button className="btn btn-secondary btn-sm" disabled={busy===p.id} onClick={()=>chamar('feed_remontar', p.id)}>🔄 Tentar de novo</button>
+            </div>
+          ); })}
+        </Secao>
+        <Secao titulo="Publicados recentemente" cor="#4ade80" itens={g.publicados}>
+          {(g.publicados||[]).map(p=>{ const r=p.m.instagram||{}; return (
+            <div key={p.id} style={{...linha,gridTemplateColumns:'minmax(0,1fr) auto auto'}}><span>{p.titulo}</span><span style={{fontSize:12,color:'#f472b6'}}>@{r.username||'?'}</span><span style={{fontSize:12,color:'var(--t3)'}}>{r.published_at?fmt(r.published_at):''}</span></div>); })}
+        </Secao>
+      </div>
+    </div>
+  );
+}
+
 // Grupos do menu. Cada item pode ter abas (telas que antes eram separadas).
 const MENU = [
   {grupo:'Conteúdo', itens:[
@@ -5752,6 +6466,7 @@ const MENU = [
       {id:'videos',label:'🎬 Colocar vídeo numa matéria',comp:VideosAdmin}
     ]},
     {id:'instagram',label:'Instagram',icon:'📱',abas:[
+      {id:'fila_feed',label:'🖼️ Fila do Feed',comp:FeedFilaAprovacao},
       {id:'automacao',label:'⏱️ Automação',comp:AutomacaoInstagram},
       {id:'contas',label:'🔑 Contas',comp:ContasInstagram}
     ]},
@@ -5965,9 +6680,47 @@ function ReescritaOVC({onVerPendentes, embutido}) {
 }
 
 function App() {
-  const [auth, setAuth] = useState(()=>localStorage.getItem('ovc_auth')==='1');
+  // 07/12/2026 — 3 estados, não mais 2: null = "ainda checando a sessão
+  // salva" (nunca mostra nada que dependa de `sb` nesse meio-tempo), true =
+  // logado DE VERDADE com `sb` já funcionando, false = mostra o login. Antes
+  // disto, auth virava `true` de forma SÍNCRONA só por existir algo salvo em
+  // localStorage, e `sb` já era um client pronto desde o carregamento da
+  // página (chave hardcoded) — agora `sb` só existe depois de
+  // ensureSbClient() buscar a chave real do servidor, então auth não pode
+  // mais virar true antes disso terminar.
+  const [auth, setAuth] = useState(null);
   const [page, setPageRaw] = useState('dashboard');
   const [aba, setAba] = useState(null);
+  // 02/12/2026 — BUG REAL: sessões já logadas ANTES da correção de 02/12/2026
+  // guardavam só um boolean ('1') em ovc_auth, não a senha real — depois do
+  // deploy, ADMIN_PASS carregava esse '1' em vez da senha, e toda chamada de
+  // API que manda ADMIN_PASS (ex: "Limpar falhas" na fila de captura) dava
+  // "unauthorized" pra sempre, sem nunca pedir login de novo. Valida o valor
+  // salvo contra o hash real assim que o app monta; se não bater, desloga e
+  // força um novo login, que grava a senha real de verdade.
+  // 07/12/2026 — também busca a chave real do Supabase (ensureSbClient) antes
+  // de liberar o app pra sessão salva — sem isso, `sb` continuaria null e
+  // toda tela quebraria silenciosamente.
+  useEffect(() => {
+    const saved = localStorage.getItem('ovc_auth') || '';
+    if (!saved) { setAuth(false); return; }
+    _sha256(saved + 'ovc_salt_2026').then(async hash => {
+      if (hash !== ADMIN_PASS_HASH) {
+        localStorage.removeItem('ovc_auth');
+        ADMIN_PASS = '';
+        setAuth(false);
+        return;
+      }
+      try {
+        await ensureSbClient(saved);
+        setAuth(true);
+      } catch (_) {
+        localStorage.removeItem('ovc_auth');
+        ADMIN_PASS = '';
+        setAuth(false);
+      }
+    });
+  }, []);
   const setPage = (id) => {
     const antiga = PAGINA_ANTIGA[id];
     if (antiga) { setPageRaw(antiga[0]); setAba(antiga[1]); }
@@ -5988,7 +6741,17 @@ function App() {
     return ()=>clearInterval(t);
   },[auth]);
 
-  if (!auth) return <Login onLogin={()=>{localStorage.setItem('ovc_auth','1');setAuth(true);}}/>;
+  if (auth === null) return <div style={{display:'flex',alignItems:'center',justifyContent:'center',height:'100vh',color:'#94a3b8',fontSize:14}}>Carregando…</div>;
+  if (!auth) return <Login onLogin={async (pass)=>{
+    try {
+      await ensureSbClient(pass);
+      localStorage.setItem('ovc_auth',pass);
+      ADMIN_PASS=pass;
+      setAuth(true);
+    } catch (_) {
+      setAuth(false);
+    }
+  }}/>;
 
   const itemAtual = MENU.flatMap(g=>g.itens).find(i=>i.id===page) || MENU[0].itens[0];
 
@@ -6015,7 +6778,7 @@ function App() {
         </nav>
         <div className="sidebar-footer">
           <div className="ver">Admin OVC v3.1 · 2026</div>
-          <button className="logout-btn" onClick={()=>{localStorage.removeItem('ovc_auth');setAuth(false);}}>↩ Sair</button>
+          <button className="logout-btn" onClick={()=>{localStorage.removeItem('ovc_auth');sb=null;SB_KEY=null;setAuth(false);}}>↩ Sair</button>
         </div>
       </div>
       <div className="main">

@@ -100,21 +100,20 @@
     }
   });
 
-  if (!window.__OVC_CONTENT_PROTECTION__) {
-    window.__OVC_CONTENT_PROTECTION__ = true;
-    var s = document.createElement('style');
-    s.textContent = '*{-webkit-user-select:none!important;user-select:none!important}'
-      + 'input,textarea,[contenteditable]{-webkit-user-select:text!important;user-select:text!important}'
-      + 'img{-webkit-user-drag:none!important;pointer-events:none!important}'
-      + 'a img,a>img{pointer-events:auto!important}';
-    document.head.appendChild(s);
-    document.addEventListener('contextmenu', function(e){ e.preventDefault(); });
-    document.addEventListener('keydown', function(e){
-      if(e.ctrlKey || e.metaKey){
-        if(['c','a','u','s','p'].indexOf(String(e.key || '').toLowerCase()) > -1) e.preventDefault();
-      }
-      if(e.key === 'F12' || (e.ctrlKey && e.shiftKey && ['i','j','c'].indexOf(String(e.key || '').toLowerCase()) > -1)) e.preventDefault();
-    });
-    document.addEventListener('dragstart', function(e){ if(e.target && e.target.tagName === 'IMG') e.preventDefault(); });
-  }
+  // 07/12/2026 — Task #13 (auditoria): bloco de "proteção de conteúdo"
+  // removido por completo. Rodava em TODAS as ~50 páginas que carregam
+  // este arquivo (home, categorias, artigos) e: (1) desligava seleção de
+  // texto no site inteiro — quebra copiar/citar trecho de matéria, inclusive
+  // ferramentas de acessibilidade; (2) bloqueava Ctrl+P (imprimir) e Ctrl+S
+  // (salvar página) — ações legítimas de um leitor de portal de notícias;
+  // (3) bloqueava arrastar/clicar com botão direito em imagem — contradiz o
+  // próprio disclaimer do rodapé poucas linhas acima ("Reprodução permitida
+  // mediante citação da fonte": sem poder selecionar texto nem salvar a
+  // imagem, não dá pra citar a fonte do jeito que o próprio aviso pede).
+  // Nenhum ganho real de proteção: view-source:, o menu do navegador, um
+  // crawler ou qualquer requisição HTTP direta ignoram isso por completo —
+  // só JS de keydown/contextmenu, nunca algo que impeça acesso real ao HTML
+  // publicado. Efeito real medido era só fricção pro leitor humano (o único
+  // público que esse bloqueio conseguia afetar), o oposto do que o portal
+  // precisa (Task #16 — recuperar engajamento/tráfego real).
 })();

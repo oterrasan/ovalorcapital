@@ -3,7 +3,7 @@ import crypto from "crypto";
 import { readFileSync } from "fs";
 import { join } from "path";
 import { detectPublicationLocation } from "../core/instagram_location.js";
-import { rewritePortal, rewriteColuna, gerarCartaoIronicoInstagram } from "../core/ai_portal.js";
+import { rewritePortal, rewriteColuna, gerarCartaoIronicoInstagram, callIA } from "../core/ai_portal.js";
 import { mirrorPostToBrasilOn, classificarParaBrasilOn } from "../core/brasilonMirror.js";
 import { normalizeCollabPolicy, shouldAutoAcceptCollab, normalizeInstagramUsername } from "../core/instagram_collab_policy.js";
 import { deleteVideoFromStorage } from "../core/storage.js";
@@ -80,6 +80,29 @@ function pausaNoturnaAtiva() {
   return minutos < 360; // true = dentro de 00h-06h BRT
 }
 
+// 19/11/2026 — Roberto: "preciso que voce crie um botao no admin que
+// interrompa a captura de videos para reels. nao quero isso rodando o
+// tempo todo. nao estou dando conta." Interruptor DEDICADO, distinto dos
+// 2 que já existiam: o botão "🎞️ Reels" do admin (REELS_AUTOMATION_ENABLED)
+// só controla a PUBLICAÇÃO de um Reel já pronto no Instagram, nunca o
+// passo pesado e contínuo (download + montagem ffmpeg + upload de prévia
+// pra Meta, handleReelsRenderJob) — e o Interruptor Geral (SISTEMA_LIGADO)
+// para o sistema INTEIRO (geração de matérias em todos os canais, feed),
+// amplo demais pro que Roberto pediu agora: só pausar a produção de Reels
+// novos, sem derrubar o resto. Chave própria (REELS_CAPTURA_ENABLED),
+// checada em AND com as outras duas — qualquer uma delas off já basta pra
+// parar a captura. Fail-OPEN em erro de leitura (diferente de
+// sistemaGeralLigado(), que é fail-closed de propósito): essa é uma
+// chave nova e opcional — uma falha transitória de leitura no Supabase
+// não deve silenciosamente travar a captura sem Roberto ter mexido em
+// nada.
+async function reelsCapturaLigada() {
+  try {
+    const { data } = await supabase.from("config").select("value").eq("key", "REELS_CAPTURA_ENABLED").limit(1);
+    return !(data && data[0] && data[0].value === "off");
+  } catch (_) { return true; }
+}
+
 const VENDOR_JS = {
   react: "https://unpkg.com/react@18/umd/react.production.min.js",
   "react-dom": "https://unpkg.com/react-dom@18/umd/react-dom.production.min.js",
@@ -96,6 +119,39 @@ export default async function handler(req, res) {
       const action = String(req.query.action || "");
       if (action === "vendor_js") return handleVendorJs(req, res);
       if (action === "validate-token") return res.status(200).json({ valid: String(req.query.token || "") === ADMIN_PASS });
+      // 07/12/2026 — Task #8 (auditoria): a JWT real de service_role estava
+      // hardcoded direto em public/admin/index.html (2x) — qualquer um que
+      // olhasse "ver código-fonte" tinha acesso total ao banco, sem precisar
+      // nem tentar logar. Fix: o admin não carrega mais a chave real —
+      // ensureSbClient() busca ela aqui, só depois de autenticar com o
+      // mesmo token que já protege qualquer outra ação deste arquivo.
+      // Nunca aceitar via body/POST — intencionalmente só GET, mesmo padrão
+      // de validate-token acima, pra ficar simples de chamar antes de criar
+      // o client do Supabase.
+      if (action === "get_admin_key") {
+        if (String(req.query.token || "") !== ADMIN_PASS) return res.status(401).json({ ok: false, error: "unauthorized" });
+        return res.status(200).json({ ok: true, key: SUPABASE_KEY });
+      }
+      // 07/12/2026 — Task #9 (auditoria): public/admin/crm/data/merlin-
+      // sample-500.b64 era servido como arquivo estático público — 500
+      // empresas reais + contatos reais (nomes, cargos) baixáveis por
+      // qualquer um, sem login nenhum, direto pela URL do arquivo. O
+      // próprio código do protótipo (merlin-loader.js) já documentava que
+      // "depois da validação visual, a carga completa deve ir para tabelas
+      // privadas e API autenticada" — nunca foi feito. Fix mínimo: o
+      // arquivo saiu de public/ (agora em data/, fora do alcance do
+      // servidor de arquivos estáticos) e só é servido aqui, autenticado
+      // pelo mesmo ADMIN_PASS do resto do admin.
+      if (action === "crm_sample_data") {
+        if (String(req.query.token || "") !== ADMIN_PASS) return res.status(401).json({ ok: false, error: "unauthorized" });
+        try {
+          const raw = readFileSync(join(process.cwd(), "data", "merlin-sample-500.b64"), "utf-8");
+          res.setHeader("Content-Type", "text/plain; charset=utf-8");
+          return res.status(200).send(raw);
+        } catch (_) {
+          return res.status(404).json({ ok: false, error: "not found" });
+        }
+      }
       if (action === "list_colunistas") return handleListColunistas(res);
       if (action === "setup_storage") return handleSetupStorage(res);
       if (action === "limpar_pendentes_antigos") return handleLimparPendentesAntigos(req, res);
@@ -108,6 +164,7 @@ export default async function handler(req, res) {
       if (action === "interruptor_toggle") return handleInterruptorToggle(req, res);
       if (action === "banners") return handleBanners(req, res);
       if (action === "list_posts_colunista") return handleListPostsColunista(req, res);
+      if (action === "get_colunista_upload_key") return handleGetColunistaUploadKey(req, res);
       // 11/09/2026 — BUG REAL corrigido: o cron nativo da Vercel (vercel.json)
       // SEMPRE dispara via GET (comportamento fixo da plataforma), mas esta
       // whitelist de GET nunca incluía ig_priority_publish — toda chamada do
@@ -141,6 +198,19 @@ export default async function handler(req, res) {
     const body = req.body || {};
     const action = String(body.action || req.query.action || "");
 
+    // 02/12/2026 — BUG REAL encontrado ao remover o fallback de senha hardcoded
+    // do frontend: /api/auth/validate-token (rewrite pra ?action=validate-token)
+    // é chamado via fetch(..., {method:'POST'}) por estudio.js/inteligencia.js/
+    // admin/instagram.html — mas o único handler de "validate-token" só existia
+    // dentro do bloco `if (req.method === "GET")` acima, então uma requisição
+    // POST NUNCA batia nele (mesma classe de bug já documentada em 11/09/2026
+    // pro cron nativo da Vercel). Na prática, a validação real sempre falhava
+    // silenciosamente e todo login nessas 3 páginas já dependia só do fallback
+    // local com a senha hardcoded — exatamente o vazamento que este commit
+    // corrige. Handler real adicionado aqui, cobrindo body.token (o formato que
+    // os 3 front-ends mandam).
+    if (action === "validate-token") return res.status(200).json({ valid: String(body.token ?? req.query.token ?? "") === ADMIN_PASS });
+
     if (action === "create_colunista") return handleCreateColunista(req, res, body);
     if (action === "login_colunista") return handleLoginColunista(req, res, body);
     if (action === "update_colunista_photo") return handleUpdateColunistaPhoto(req, res, body);
@@ -155,6 +225,10 @@ export default async function handler(req, res) {
     if (action === "ig_priority_publish") return handleIgPriorityPublish(req, res, body);
     if (action === "reels_publish") return handleReelsPublish(req, res, body);
     if (action === "reels_aprovar") return handleReelsAprovar(req, res, body);
+    if (action === "feed_aprovar") return handleFeedAprovar(req, res, body);
+    if (action === "feed_rejeitar") return handleFeedRejeitar(req, res, body);
+    if (action === "feed_remontar") return handleFeedRemontar(req, res, body);
+    if (action === "feed_set_adjustments") return handleFeedSetAdjustments(req, res, body);
     if (action === "reels_regenerar_nao_publicados") return handleReelsRegenerarNaoPublicados(req, res, body);
     if (action === "reels_render_capa") return handleReelsRenderCapa(req, res, body);
     if (action === "reels_auto_publish") return handleReelsAutoPublish(req, res, body);
@@ -168,7 +242,11 @@ export default async function handler(req, res) {
     if (action === "reels_render_sem_audio") return handleReelsRenderSemAudio(req, res, body);
     if (action === "revisar_texto_ia") return handleRevisarTextoIA(req, res, body);
     if (action === "reels_gerar_materia") return handleReelsGerarMateria(req, res, body);
+    if (action === "inteligencia") return handleInteligencia(req, res, body);
     if (action === "gerar_coluna") return handleGerarColuna(req, res, body);
+    if (action === "aplicar_padrao_coluna") return handleAplicarPadraoColuna(req, res, body);
+    if (action === "editar_conteudo") return handleEditarConteudo(req, res, body);
+    if (action === "get_post") return handleGetPost(req, res, body);
     if (["aprovar", "rejeitar", "editar_aprovar", "aprovar_lote", "rejeitar_lote"].includes(action)) return handleApprovePortal(res, body);
     if (action === "track_view") return handleTrackView(res, body);
     if (action === "newsletter_subscribe") return handleNewsletterSubscribe(res, body);
@@ -189,9 +267,19 @@ async function handleVendorJs(req, res) {
   if (!upstream.ok) return res.status(502).send("vendor unavailable");
   let code = await upstream.text();
 
-  if (name === "supabase") {
-    code += `\n;(function(){\n  var NEW_URL=${JSON.stringify(SUPABASE_URL)};\n  var NEW_KEY=${JSON.stringify(SUPABASE_KEY)};\n  var OLD_REF=${JSON.stringify(OLD_REF)};\n  window.SUPABASE_ANON_KEY=NEW_KEY;\n  if(window.supabase&&window.supabase.createClient){\n    var original=window.supabase.createClient.bind(window.supabase);\n    window.supabase.createClient=function(url,key,options){\n      try{ if(String(url||'').indexOf(OLD_REF)>=0){ return original(NEW_URL, NEW_KEY, options); } }catch(e){}\n      return original(url||NEW_URL, key||NEW_KEY, options);\n    };\n  }\n})();`;
-  }
+  // 07/12/2026 — removido o bloco que, SEM NENHUMA autenticação, injetava a
+  // JWT real de service_role (SUPABASE_KEY) nesta resposta como
+  // window.SUPABASE_ANON_KEY toda vez que esta rota pública era chamada com
+  // ?name=supabase. Era o vazamento mais severo achado em toda a auditoria:
+  // GET /api/manage?action=vendor_js&name=supabase (rota sem auth por
+  // desenho, usada pra servir React/Babel ANTES do login) devolvia a
+  // credencial real de produção pra qualquer um, sem precisar nem ver
+  // código-fonte de página nenhuma. O único consumidor real desse shim era
+  // public/ovc-engine/app.js (ferramenta legada, já substituída por uma
+  // página de aviso "mudou pra /admin/" há tempo, nunca mais carregada por
+  // nenhum link do site) — deletado no mesmo commit. public/admin/index.html
+  // (o admin real) já passa a JWT direto pra createClient(), nunca dependeu
+  // deste shim.
 
   res.setHeader("Content-Type", "application/javascript; charset=utf-8");
   res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
@@ -538,7 +626,7 @@ async function _idsVideoOnly(ids) {
 
 async function handleApprovePortal(res, body) {
   const now = new Date().toISOString();
-  const { id, ids, action, titulo, conteudo, imagem, comentario_fixado, video_url } = body;
+  const { id, ids, action, titulo, conteudo, imagem, comentario_fixado, video_url, subcategoria_slug } = body;
 
   // DE-PARA Brasil ON (Roberto, 04/09/2026) — sempre que um post do OVC vira
   // "publicado" nas categorias brasil-on/política/futebol, espelha na hora em
@@ -568,7 +656,12 @@ async function handleApprovePortal(res, body) {
     if ((await _idsVideoOnly([id])).has(id)) {
       return res.status(409).json({ ok: false, error: "post marcado como video_only (fonte só vídeo) — não pode virar matéria, só o Reel." });
     }
-    const patch = { titulo, conteudo, imagem, comentario_fixado, video_url, status: "publicado", approved: true, published_at: now, updated_at: now };
+    // 02/12/2026 — defensivo: action hoje orfã no frontend, mas se algum
+    // chamador futuro passar subcategoria_slug ao editar uma coluna, o
+    // padrão oficial continua intocável aqui também (ver aplicarPadrao
+    // ColunaSeAplicavel — vira no-op se o slug não for de colunista).
+    const conteudoFinal = aplicarPadraoColunaSeAplicavel(conteudo, subcategoria_slug);
+    const patch = { titulo, conteudo: conteudoFinal, imagem, comentario_fixado, video_url, status: "publicado", approved: true, published_at: now, updated_at: now };
     const { data, error } = await supabase.from("posts").update(patch).eq("id", id).select(MIRROR_COLS).single();
     if (error) throw error;
     await mirrorPostToBrasilOn(data);
@@ -790,7 +883,12 @@ function fitInstagramCaption(body, signature, hashtags, ctaBlock, location, hook
   // sendo atraentes ao publico". O hook (manchete formatada como gancho de
   // abertura, ver buildCaptionHook) nunca pode ser cortado — só o corpo
   // (bodyText) é truncado quando a legenda passa de 2200 chars.
-  const compose = (bodyText) => [hook, locationBlock, bodyText, signature, hashtagBlock, ctaBlock].filter(Boolean).join("\n\n");
+  // 25/11/2026 — Roberto: o CTA ("acesse o portal") precisa vir
+  // EXATAMENTE depois do ponto onde o corpo é cortado, nunca depois da
+  // assinatura/hashtags — senão o leitor vê o texto parar no meio da
+  // frase e só várias linhas depois (já passando por assinatura e
+  // hashtags) descobre que tem mais no portal, o que não faz sentido.
+  const compose = (bodyText) => [hook, locationBlock, bodyText, ctaBlock, signature, hashtagBlock].filter(Boolean).join("\n\n");
   let bodyText = body.length > 1500 ? body.slice(0, 1500).replace(/\s+\S*$/, "") + "…" : body;
   let caption = compose(bodyText);
   if (caption.length <= 2200) return caption;
@@ -839,13 +937,30 @@ function buildInstagramCaption(post) {
   });
   const tags = Array.isArray(post.user_tags) ? post.user_tags : parseJsonMaybe(post.user_tags, []);
   const category = tags[0] || "";
-  const extracted = extractCaptionBodyAndHashtags(stripHtmlToText(post.conteudo));
+  // 02/12/2026 — Roberto, ordem explícita: "isso deve ir tambem para o
+  // instagram" — toda legenda de coluna leva o mesmo padrão oficial (COLUNA
+  // <Nome> / @handle / data no topo, aviso jurídico perto do fim). Detecção
+  // pelo mesmo ALLOWED_COLUNISTAS_SLUGS usado em todo o resto do sistema —
+  // nunca dois critérios diferentes pra "isso é coluna".
+  const slugColunista = String(post.subcategoria_slug || "").toLowerCase();
+  const souColuna = ALLOWED_COLUNISTAS_SLUGS.includes(slugColunista);
+  const corpoBruto = souColuna ? removerCabecalhoRodapeColunaAntigo(post.conteudo) : post.conteudo;
+  const extracted = extractCaptionBodyAndHashtags(stripHtmlToText(corpoBruto));
   const body = removeRepeatedHeadline(post.titulo, extracted.body);
   const location = detectPublicationLocation(post.titulo, body);
-  const signature = "Redação OVC — " + date;
   const hashtags = buildInstagramHashtags(post, extracted, category);
   // Pedido explícito de Roberto (25/08/2026): toda publicação termina com CTA + link real da matéria.
   const ctaBlock = "📲 Acesse o portal e confira a matéria na íntegra:\n" + buildArticleUrl(post);
+  if (souColuna) {
+    const nome = COLUNISTA_NOME_COMPLETO[slugColunista] || COLUNISTA_LABEL[slugColunista] || "Redação OVC";
+    const handle = COLUNISTA_INSTAGRAM_HANDLE[slugColunista];
+    // hook nunca é cortado por fitInstagramCaption() — propriedade certa pro
+    // cabeçalho oficial, que tem que aparecer sempre inteiro.
+    const hookColuna = `COLUNA ${nome}\n@${handle || "ovalorcapital"}\n${date}`;
+    const avisoJuridico = "A opinião dos colunistas não reflete necessariamente a opinião do portal O Valor Capital e do Grupo Terrasan.";
+    return fitInstagramCaption(body, avisoJuridico, hashtags, ctaBlock, location, hookColuna);
+  }
+  const signature = "Redação OVC — " + date;
   const hook = buildCaptionHook(post.titulo, category);
   return fitInstagramCaption(body, signature, hashtags, ctaBlock, location, hook);
 }
@@ -993,9 +1108,9 @@ async function handleIgPublish(req, res, body) {
     const instagramImage = cartaoIronico
       ? await prepareInstagramIronicCard({ postId: post.id, supabase, paragraphs: ironicParagraphs, highlights: ironicHighlights, layout: ironicLayout, backgroundImageUrl: ironicBackgroundImageUrl })
       : await prepareInstagramImage({ sourceUrl: imageUrl, postId: post.id, supabase, title: post.titulo, tags: post.user_tags });
-    const colunistaHandle = collaboratorForColunista(post);
-    const subjectHandle = colunistaHandle ? null : collaboratorForSubject(post);
-    const ig = await publish(instagramImage.url, caption, accountId, { collaborator: colunistaHandle || subjectHandle || collaboratorForFeedPost(post), colunistaCollab: Boolean(colunistaHandle), subjectCollab: Boolean(subjectHandle) });
+    const colunistaHandles = collaboratorForColunista(post);
+    const subjectHandle = colunistaHandles.length ? null : collaboratorForSubject(post);
+    const ig = await publish(instagramImage.url, caption, accountId, { collaborators: colunistaHandles, collaborator: subjectHandle || collaboratorForFeedPost(post), colunistaCollab: Boolean(colunistaHandles.length), subjectCollab: Boolean(subjectHandle) });
     const firstCommentText = buildInstagramFirstComment(post);
     let firstComment = null;
     let firstCommentError = null;
@@ -1651,15 +1766,43 @@ function _jaPublicadoOuReservadoNoInstagram(post, metrics) {
   return false;
 }
 
-// Núcleo compartilhado de "reservar (claim atômico) + publicar no feed +
-// comentário fixado + like próprio + gravar o resultado" — usado pelos DOIS
-// caminhos que escolhem o post sozinhos: a descoberta automática
-// (_igAutoProcessAccount) e a fila prioritária manual
-// (handleIgPriorityPublish, 10/09/2026). NUNCA usado por handleIgPublish (o
-// botão manual único) — aquele continua com sua própria cópia isolada, por
-// design (ver comentário histórico logo acima dele), pra nunca arriscar o
-// caminho já confirmado funcionando em produção.
-async function _publicarPostFeedAutomatico(post, account, opts) {
+// 30/11/2026 — Roberto, após o fix do template visual da manchete: "A
+// partir de agora... não haverá publicação automática no feed do portal O
+// Valor Capital [no Instagram]... Você vai criar um fluxo idêntico ao
+// fluxo de aprovação e edição dos vídeos, dos Reels... para que eu tenha
+// total autonomia de manipular e publicar ou recusar ou revisar as
+// publicações que vão para o Instagram antes delas irem." Escopo
+// confirmado por ele mesmo, explicitamente: só o FEED (imagem) de "O
+// Valor Capital" no Instagram — não o portal na web, não o Brasil On.
+//
+// Mesma arquitetura já provada nos Reels (instagram_reel_template:
+// pending/ready → aprovado por Roberto no admin → só aí publica), mas sem
+// a complexidade de fila assíncrona/ffmpeg/workflow do GitHub Actions que
+// os Reels precisam — a imagem do Feed já renderiza na hora, dentro da
+// própria function (prepareInstagramImage), então "montar" e "publicar"
+// cabem nos dois na mesma chamada, sem precisar de um cron/action novo.
+const FEED_TEMPLATE_VERSION = "ovc-feed-aprovacao-2026-11-v1";
+function _feedTemplate(metrics) {
+  return parseJsonMaybe(metrics, {})?.instagram_feed_template || null;
+}
+
+// Núcleo real de "reservar (claim atômico) + publicar no feed + comentário
+// fixado + like próprio + gravar o resultado" — SEM nenhuma checagem de
+// aprovação (quem chama já decidiu publicar). Usado por 2 caminhos
+// DIFERENTES: (a) _publicarPostFeedAutomatico, só depois de confirmar
+// aprovado===true; (b) handleIgPriorityPublish (fila prioritária —
+// 01/12/2026, corrigido: selecionar matérias em Postagens e mandar pra
+// fila prioritária JÁ É a aprovação do Roberto pra aquele lote específico
+// — não faz sentido o mesmo item precisar passar de novo pela Fila do
+// Feed genérica). `templateAtual` (se tiver image_url/caption_preview —
+// normalmente só quando o post também passou pela Fila do Feed) é reusado
+// ao pé da letra; sem ele, renderiza na hora com buildInstagramCaption/
+// prepareInstagramImage, igual sempre funcionou pra fila prioritária.
+// NUNCA usado por handleIgPublish (o botão manual único, onde Roberto já
+// está olhando e decidindo publicar UM post específico, ali mesmo na tela
+// — continua com sua própria cópia isolada, por design, pra nunca
+// arriscar o caminho já confirmado funcionando em produção).
+async function _feedPublicarAgora(post, account, opts, templateAtual) {
   const username = String(account.username || "").replace(/^@/, "").toLowerCase();
   const logTag = opts?.logTag || "[ig-auto]";
   const publishedVia = opts?.publishedVia || "ig_auto_publish";
@@ -1673,7 +1816,17 @@ async function _publicarPostFeedAutomatico(post, account, opts) {
     return { ok: false, error: "conta_obrasilon_nao_publica_por_aqui", post_id: post.id, account_id: account.id, username };
   }
 
-  const caption = buildInstagramCaption(post);
+  // 01/12/2026 — Roberto: a prévia que ele aprovou tem que ser EXATAMENTE
+  // o que vai ao ar, "como se fosse montado". Reusa caption_preview e
+  // image_url/image_path já gravados na aprovação (congelados no momento
+  // em que ele viu e aprovou) em vez de regenerar — regenerar aqui corria
+  // o risco real de sair diferente do que foi aprovado (ex.: a legenda
+  // inclui a data de hoje; se publicar num dia depois de aprovar, a data
+  // mudaria sem ele nunca ter visto essa versão). Sem template (fila
+  // prioritária de um post que nunca passou pela Fila do Feed), renderiza
+  // na hora, igual sempre funcionou.
+  const caption = String(templateAtual?.caption_preview || "").trim() || buildInstagramCaption(post);
+  const imagemAprovada = templateAtual?.image_url ? { url: templateAtual.image_url, path: templateAtual.image_path || null } : null;
   const now = new Date().toISOString();
   const claimId = `processing:${Date.now()}:${Math.random().toString(36).slice(2, 10)}`;
 
@@ -1693,10 +1846,10 @@ async function _publicarPostFeedAutomatico(post, account, opts) {
   try {
     const { prepareInstagramImage } = await _loadInstagramImage();
     const { publish, collaboratorForFeedPost, collaboratorForColunista, collaboratorForSubject, getAccount, postComment, likeMedia } = await _loadInstagram();
-    const instagramImage = await prepareInstagramImage({ sourceUrl: post.imagem, postId: post.id, supabase, title: post.titulo, tags: post.user_tags });
-    const colunistaHandle = collaboratorForColunista(post);
-    const subjectHandle = colunistaHandle ? null : collaboratorForSubject(post);
-    const ig = await publish(instagramImage.url, caption, account.id, { collaborator: colunistaHandle || subjectHandle || collaboratorForFeedPost(post), colunistaCollab: Boolean(colunistaHandle), subjectCollab: Boolean(subjectHandle) });
+    const instagramImage = imagemAprovada || await prepareInstagramImage({ sourceUrl: post.imagem, postId: post.id, supabase, title: post.titulo, tags: post.user_tags, crop: templateAtual?.crop || null });
+    const colunistaHandles = collaboratorForColunista(post);
+    const subjectHandle = colunistaHandles.length ? null : collaboratorForSubject(post);
+    const ig = await publish(instagramImage.url, caption, account.id, { collaborators: colunistaHandles, collaborator: subjectHandle || collaboratorForFeedPost(post), colunistaCollab: Boolean(colunistaHandles.length), subjectCollab: Boolean(subjectHandle) });
     const firstCommentText = buildInstagramFirstComment(post);
     let firstComment = null;
     let firstCommentError = null;
@@ -1778,6 +1931,93 @@ async function _publicarPostFeedAutomatico(post, account, opts) {
   }
 }
 
+// Wrapper usado pelos caminhos que escolhem o post SOZINHOS, sem Roberto
+// ter decidido aquele item específico: a descoberta automática
+// (_igAutoProcessAccount) e handleFeedRemontar/handleFeedSetAdjustments
+// indiretamente (via _prepararFeedParaAprovacao). Exige aprovado===true —
+// ver bloco de comentário de 30/11/2026 em FEED_TEMPLATE_VERSION acima —
+// senão só prepara (nunca publica sozinho). A fila prioritária
+// (handleIgPriorityPublish) NÃO usa este wrapper — ela chama
+// _feedPublicarAgora direto, porque selecionar um lote em Postagens já É
+// a aprovação do Roberto pra aqueles itens (ver comentário em
+// _feedPublicarAgora).
+async function _publicarPostFeedAutomatico(post, account, opts) {
+  const metricsAtual = parseJsonMaybe(post.metrics, {});
+  const templateAtual = _feedTemplate(metricsAtual);
+  if (!(templateAtual?.aprovado === true)) {
+    return await _prepararFeedParaAprovacao(post, account, metricsAtual, templateAtual, opts?.logTag || "[ig-auto]");
+  }
+  return await _feedPublicarAgora(post, account, opts, templateAtual);
+}
+
+// 01/12/2026 — Roberto: "EDITOR IDENTICO AO EDITOR DOS REELS... IGUAL EM
+// TODAS AS FUNCIONALIDADES" — o recorte-só (_feedSanitizarCrop, fração
+// 0-0,6 por lado, sem posição/tamanho) foi substituído pelo mesmo
+// `layout:{crop,rect}` dos Reels (ver _feedSanitizarLayout, logo depois de
+// _reelsSanitizarBordaCor acima) — contrato idêntico, não mais dois
+// formatos diferentes pros dois editores.
+
+// Renderiza a imagem real do Feed (mesma prepareInstagramImage que o
+// publish de verdade usa) + a legenda, e deixa pronto pra Roberto revisar
+// e aprovar no admin — nunca publica. Idempotente: se já está "ready"
+// esperando aprovação, não re-renderiza de novo a cada chamada. layout/
+// headline/borda_cor/caption_override (se presentes em templateAtual) são
+// sempre repassados pro resultado — remontar sem tocar neles preserva o
+// que já estava ajustado; handleFeedAprovar/_publicarPostFeedAutomatico
+// reusam image_url/caption_preview gravados aqui ao pé da letra na hora de
+// publicar, nunca regeneram — garante que o que foi aprovado é
+// exatamente, byte a byte, o que vai ao ar.
+// 01/12/2026 — `layout` substitui o antigo `crop` solto (ver
+// _feedSanitizarLayout em api/manage.js) — paridade de contrato com
+// reels_set_layout. Templates antigos salvos só com `crop` (antes do
+// editor completo existir) continuam funcionando: tratados como
+// `{crop, rect:null}`, nunca perdem o recorte já feito.
+async function _prepararFeedParaAprovacao(post, account, metricsAtual, templateAtual, logTag) {
+  const username = String(account.username || "").replace(/^@/, "").toLowerCase();
+  if (templateAtual?.status === "ready" && templateAtual?.version === FEED_TEMPLATE_VERSION) {
+    return { ok: true, skipped: true, reason: "aguardando_aprovacao_no_admin", post_id: post.id, titulo: post.titulo };
+  }
+  const layout = templateAtual?.layout || (templateAtual?.crop ? { crop: templateAtual.crop, rect: null } : null);
+  const headline = templateAtual?.headline || null;
+  const bordaCor = templateAtual?.borda_cor || null;
+  const captionOverride = String(templateAtual?.caption_override || "").trim() || null;
+  const now = new Date().toISOString();
+  try {
+    const { prepareInstagramImage } = await _loadInstagramImage();
+    const instagramImage = await prepareInstagramImage({ sourceUrl: post.imagem, postId: post.id, supabase, title: post.titulo, tags: post.user_tags, layout, headline, bordaCor });
+    const caption = captionOverride || buildInstagramCaption(post);
+    const novoTemplate = {
+      version: FEED_TEMPLATE_VERSION,
+      status: "ready",
+      aprovado: false,
+      account_id: account.id,
+      username,
+      image_url: instagramImage.url,
+      image_path: instagramImage.path,
+      caption_preview: caption,
+      layout,
+      headline,
+      borda_cor: bordaCor,
+      caption_override: captionOverride,
+      prepared_at: now
+    };
+    const { error } = await supabase.from("posts").update({ metrics: { ...metricsAtual, instagram_feed_template: novoTemplate }, updated_at: now }).eq("id", post.id);
+    if (error) throw error;
+    await writeLog("info", `${logTag} @${username} pronto pra aprovação: ${post.titulo}`);
+    return { ok: true, prepared: true, aguardando_aprovacao: true, post_id: post.id, titulo: post.titulo, account_id: account.id, username };
+  } catch (e) {
+    const safeError = redactSecrets(e?.message || String(e));
+    try {
+      await supabase.from("posts").update({
+        metrics: { ...metricsAtual, instagram_feed_template: { version: FEED_TEMPLATE_VERSION, status: "error", aprovado: false, error: safeError, layout, headline, borda_cor: bordaCor, caption_override: captionOverride, updated_at: now } },
+        updated_at: now
+      }).eq("id", post.id);
+    } catch (_) {}
+    await writeLog("error", `${logTag} @${username} falhou ao montar: ${safeError}`);
+    return { ok: false, error: safeError, post_id: post.id };
+  }
+}
+
 async function _igAutoProcessAccount(account, candidatos, settings, agoraMs) {
   const username = String(account.username || "").replace(/^@/, "").toLowerCase();
   const isDefaultAccount = username === (settings.feedPublisher || "ovalorcapital");
@@ -1797,6 +2037,31 @@ async function _igAutoProcessAccount(account, candidatos, settings, agoraMs) {
     return { ok: true, skipped: true, reason: "limite_diario_da_conta_atingido", account_id: account.id, username, publicados_hoje: publicadosHoje, limite: accountLimit };
   }
 
+  // 30/11/2026 — FASE 1: existe algo que Roberto já APROVOU, pronto pra
+  // publicar nesta conta? Publica esse primeiro, sem checar os filtros de
+  // "candidato novo" abaixo (categoria/idade/etc já foram aplicados quando
+  // esse post foi preparado — o tique dele agora vale mais, mesmo padrão já
+  // usado pelos Reels em _reelsAutoContarHoje/handleReelsAutoPublish).
+  const aprovadosProntos = candidatos
+    .filter((p) => {
+      const assignedAccountId = String(p.ig_account_id || "");
+      const routedToAccount = assignedAccountId ? assignedAccountId === String(account.id) : isDefaultAccount;
+      if (!routedToAccount) return false;
+      const metrics = parseJsonMaybe(p.metrics, {});
+      const tpl = _feedTemplate(metrics);
+      if (!tpl || tpl.status !== "ready" || tpl.version !== FEED_TEMPLATE_VERSION || tpl.aprovado !== true) return false;
+      if (_jaPublicadoOuReservadoNoInstagram(p, metrics)) return false;
+      return true;
+    })
+    .sort((a, b) => (Date.parse(_feedTemplate(parseJsonMaybe(a.metrics, {}))?.aprovado_em || "") || 0) - (Date.parse(_feedTemplate(parseJsonMaybe(b.metrics, {}))?.aprovado_em || "") || 0));
+  if (aprovadosProntos.length) {
+    const resultado = await _publicarPostFeedAutomatico(aprovadosProntos[0], account, { logTag: "[ig-auto]", publishedVia: "ig_auto_publish" });
+    if (resultado.ok && resultado.published) return { ...resultado, publicados_hoje: publicadosHoje + 1 };
+    return resultado;
+  }
+
+  // FASE 2: nenhum aprovado esperando — prepara um candidato novo pra
+  // Roberto revisar (nunca publica sozinho, ver _publicarPostFeedAutomatico).
   const titulosJaPublicados = new Set(
     candidatos
       .filter((p) => String(p.ig_account_id || "") === String(account.id) && _jaPublicadoOuReservadoNoInstagram(p, parseJsonMaybe(p.metrics, {})))
@@ -1846,6 +2111,11 @@ async function _igAutoProcessAccount(account, candidatos, settings, agoraMs) {
     const metrics = parseJsonMaybe(p.metrics, {});
     if (_jaPublicadoOuReservadoNoInstagram(p, metrics)) return false;
     if (titulosJaPublicados.has(_igAutoTitleKey(p.titulo))) return false;
+    // 30/11/2026 — já tem item de aprovação do feed (pronto, aprovado ou com
+    // erro) — nunca escolher de novo como "candidato novo", senão o mesmo
+    // post seria re-renderizado a cada tick enquanto espera revisão, e a
+    // fila de aprovação nunca cresceria além de 1 item.
+    if (_feedTemplate(metrics)) return false;
     return true;
   };
   const categoriaDe = (p) => {
@@ -1900,6 +2170,159 @@ async function _igAutoProcessAccount(account, candidatos, settings, agoraMs) {
     return { ...resultado, publicados_hoje: publicadosHoje + 1 };
   }
   return resultado;
+}
+
+// ══════════════════════════════════════════════════════
+// APROVAÇÃO DO FEED DO OVC — 30/11/2026, a pedido de Roberto (ver comentário
+// completo em _publicarPostFeedAutomatico/FEED_TEMPLATE_VERSION acima): tica
+// "aprovado" no admin e só aí o sistema publica sozinho — mesmo espírito da
+// fila de Reels logo abaixo, sem a complexidade de fila assíncrona (a
+// imagem já vem pronta, renderizada na hora em que entrou na fila).
+// ══════════════════════════════════════════════════════
+async function handleFeedAprovar(req, res, body) {
+  if (!checkAdmin(req, body)) return res.status(401).json({ ok: false, error: "unauthorized" });
+  const postId = String(body?.post_id || "").trim();
+  if (!postId) return res.status(400).json({ ok: false, error: "post_id_obrigatorio" });
+  const aprovar = body?.aprovado !== false;
+
+  const { data: post, error } = await supabase.from("posts").select("id,titulo,metrics,ig_id").eq("id", postId).single();
+  if (error || !post) return res.status(404).json({ ok: false, error: "post_not_found" });
+  const metrics = parseJsonMaybe(post.metrics, {});
+  const tpl = metrics.instagram_feed_template;
+  if (!tpl || tpl.status !== "ready") return res.status(409).json({ ok: false, error: "materia_sem_imagem_pronta_para_aprovar" });
+  if (_jaPublicadoOuReservadoNoInstagram(post, metrics)) {
+    return res.status(409).json({ ok: false, error: "materia_ja_publicada_no_instagram" });
+  }
+
+  const now = new Date().toISOString();
+  metrics.instagram_feed_template = aprovar
+    ? { ...tpl, aprovado: true, aprovado_em: tpl.aprovado === true && tpl.aprovado_em ? tpl.aprovado_em : now }
+    : { ...tpl, aprovado: false, aprovado_em: null, removido_da_fila_em: now };
+  const { error: upErr } = await supabase.from("posts").update({ metrics, updated_at: now }).eq("id", postId);
+  if (upErr) throw upErr;
+  await writeLog("info", `[ig-feed] ${aprovar ? "aprovado pra publicar no feed" : "retirado da fila de aprovação"}: ${post.titulo || postId}`);
+  return res.status(200).json({ ok: true, aprovado: aprovar });
+}
+
+// "Recusar" — Roberto nunca mais vê este post na fila de aprovação do feed
+// (diferente de só desmarcar aprovado, que deixa continuar na fila pronto
+// pra reconsiderar depois). Não apaga a legenda/imagem já renderizadas —
+// só marca como descartado.
+async function handleFeedRejeitar(req, res, body) {
+  if (!checkAdmin(req, body)) return res.status(401).json({ ok: false, error: "unauthorized" });
+  const postId = String(body?.post_id || "").trim();
+  if (!postId) return res.status(400).json({ ok: false, error: "post_id_obrigatorio" });
+
+  const { data: post, error } = await supabase.from("posts").select("id,titulo,metrics").eq("id", postId).single();
+  if (error || !post) return res.status(404).json({ ok: false, error: "post_not_found" });
+  const metrics = parseJsonMaybe(post.metrics, {});
+  const tpl = metrics.instagram_feed_template;
+  if (!tpl) return res.status(409).json({ ok: false, error: "materia_sem_template_de_feed" });
+
+  const now = new Date().toISOString();
+  metrics.instagram_feed_template = { ...tpl, status: "rejeitado", aprovado: false, aprovado_em: null, rejeitado_em: now };
+  const { error: upErr } = await supabase.from("posts").update({ metrics, updated_at: now }).eq("id", postId);
+  if (upErr) throw upErr;
+  await writeLog("info", `[ig-feed] recusado (nunca mais entra na fila): ${post.titulo || postId}`);
+  return res.status(200).json({ ok: true, rejeitado: true });
+}
+
+// "Revisar" — remonta a imagem/legenda do zero agora, na hora (não espera o
+// próximo tick do cron) — útil se Roberto editou a foto/título do post, ou
+// se o render deu erro e ele quer tentar de novo. Reaproveita a mesma
+// _prepararFeedParaAprovacao de sempre, nunca duplica a lógica de render.
+// Mesma cadeia de fallback de conta usada por handleFeedRemontar e
+// handleFeedSetAdjustments: a conta já atribuída ao post, senão a
+// publicadora padrão configurada, senão qualquer conta ativa com token.
+async function _feedResolveAccount(post, settings) {
+  if (post.ig_account_id) {
+    const { data } = await supabase.from("ig_accounts").select("*").eq("id", post.ig_account_id).limit(1);
+    if (data?.[0]) return data[0];
+  }
+  {
+    const { data } = await supabase.from("ig_accounts").select("*").eq("username", settings.feedPublisher).eq("active", true).not("token", "is", null).limit(1);
+    if (data?.[0]) return data[0];
+  }
+  const { data } = await supabase.from("ig_accounts").select("*").eq("active", true).not("token", "is", null).limit(1);
+  return data?.[0] || null;
+}
+
+async function handleFeedRemontar(req, res, body) {
+  if (!checkAdmin(req, body)) return res.status(401).json({ ok: false, error: "unauthorized" });
+  const postId = String(body?.post_id || "").trim();
+  if (!postId) return res.status(400).json({ ok: false, error: "post_id_obrigatorio" });
+
+  const { data: post, error } = await supabase.from("posts").select("id,titulo,imagem,user_tags,metrics,ig_id,ig_account_id").eq("id", postId).single();
+  if (error || !post) return res.status(404).json({ ok: false, error: "post_not_found" });
+  const metrics = parseJsonMaybe(post.metrics, {});
+  if (_jaPublicadoOuReservadoNoInstagram(post, metrics)) {
+    return res.status(409).json({ ok: false, error: "materia_ja_publicada_no_instagram" });
+  }
+  const tplAtual = metrics.instagram_feed_template;
+
+  const settings = await _igAutoConfig();
+  const account = await _feedResolveAccount(post, settings);
+  if (!account) return res.status(409).json({ ok: false, error: "nenhuma_conta_ativa_disponivel" });
+
+  const resultado = await _prepararFeedParaAprovacao(post, account, metrics, { ...tplAtual, status: "pending" }, "[ig-feed-remontar]");
+  if (!resultado.ok) return res.status(200).json({ ok: false, error: resultado.error || "falha_ao_remontar" });
+  const { data: fresh } = await supabase.from("posts").select("metrics").eq("id", postId).single();
+  return res.status(200).json({ ok: true, metrics: fresh?.metrics || null });
+}
+
+// 01/12/2026 — Roberto: "EU QUERO ESSA BUCETA DE EDITOR IDENTICO AO EDITOR
+// DOS REELS... IGUAL EM TODAS AS FUNCIONALIDADES" — mesmo contrato exato
+// de handleReelsSetLayout (ver acima): campo ausente no corpo = mantém o
+// que já tinha; null explícito = reseta pro automático; objeto inválido =
+// 400. Único campo que o Reel não tem é caption_override (legenda do
+// Instagram não existe pra vídeo — Reels usa a legenda real do post, sem
+// override próprio). Sempre remonta na hora (síncrono, sem fila — Feed
+// não depende de runner externo como o Reel) e devolve o metrics fresco
+// pro admin já atualizar a prévia.
+async function handleFeedSetAdjustments(req, res, body) {
+  if (!checkAdmin(req, body)) return res.status(401).json({ ok: false, error: "unauthorized" });
+  const postId = String(body?.post_id || "").trim();
+  if (!postId) return res.status(400).json({ ok: false, error: "post_id_obrigatorio" });
+
+  const { data: post, error } = await supabase.from("posts").select("id,titulo,imagem,user_tags,metrics,ig_id,ig_account_id").eq("id", postId).single();
+  if (error || !post) return res.status(404).json({ ok: false, error: "post_not_found" });
+  const metrics = parseJsonMaybe(post.metrics, {});
+  if (_jaPublicadoOuReservadoNoInstagram(post, metrics)) {
+    return res.status(409).json({ ok: false, error: "materia_ja_publicada_no_instagram" });
+  }
+  const previous = metrics.instagram_feed_template || {};
+
+  let layout = previous.layout || (previous.crop ? { crop: previous.crop, rect: null } : null);
+  if (body?.layout !== undefined) {
+    if (body.layout === null) layout = null;
+    else {
+      const sanitized = _feedSanitizarLayout(body.layout);
+      if (!sanitized) return res.status(400).json({ ok: false, error: "enquadramento_invalido" });
+      layout = sanitized;
+    }
+  }
+  let headline = previous.headline || null;
+  if (body?.headline !== undefined) {
+    headline = body.headline === null ? null : _feedSanitizarManchete(body.headline);
+  }
+  let bordaCor = previous.borda_cor || null;
+  if (body?.borda_cor !== undefined) {
+    bordaCor = _reelsSanitizarBordaCor(body.borda_cor);
+  }
+  let captionOverride = previous.caption_override || null;
+  if (body?.caption_override !== undefined) {
+    const txt = body.caption_override === null ? "" : String(body.caption_override).trim();
+    captionOverride = txt ? txt.slice(0, 2200) : null;
+  }
+
+  const settings = await _igAutoConfig();
+  const account = await _feedResolveAccount(post, settings);
+  if (!account) return res.status(409).json({ ok: false, error: "nenhuma_conta_ativa_disponivel" });
+
+  const resultado = await _prepararFeedParaAprovacao(post, account, metrics, { ...previous, status: "pending", layout, headline, borda_cor: bordaCor, caption_override: captionOverride }, "[ig-feed-ajustar]");
+  if (!resultado.ok) return res.status(200).json({ ok: false, error: resultado.error || "falha_ao_montar" });
+  const { data: fresh } = await supabase.from("posts").select("metrics").eq("id", postId).single();
+  return res.status(200).json({ ok: true, metrics: fresh?.metrics || null });
 }
 
 // ══════════════════════════════════════════════════════
@@ -2165,7 +2588,14 @@ async function handleIgPriorityPublish(req, res, body) {
       || accounts.find((a) => String(a.username || "").replace(/^@/, "").toLowerCase() === "ovalorcapital")
       || accounts[0];
 
-    const resultado = await _publicarPostFeedAutomatico(alvo.post, account, { logTag: "[ig-priority]", publishedVia: "ig_priority_publish" });
+    // 01/12/2026 — chama _feedPublicarAgora DIRETO (não o wrapper com
+    // aprovado===true) — selecionar este lote em Postagens já é a decisão
+    // de Roberto pra estes itens específicos, não precisa passar de novo
+    // pela Fila do Feed genérica. Se por acaso o post já tiver um template
+    // aprovado da Fila do Feed, reusa a imagem/legenda exatas de lá; senão
+    // renderiza na hora, igual sempre funcionou.
+    const tplAlvo = alvo.metrics?.instagram_feed_template || null;
+    const resultado = await _feedPublicarAgora(alvo.post, account, { logTag: "[ig-priority]", publishedVia: "ig_priority_publish" }, tplAlvo);
 
     // Desenfileira sempre — sucesso ou falha — nunca deixa 1 item ruim
     // travar o resto da fila indefinidamente.
@@ -2277,22 +2707,24 @@ async function handleReelsSetSource(req, res, body) {
   }
 
   const sourceChanged = previous.source_url !== sourceUrl || previous.version !== REELS_TEMPLATE_VERSION;
+  // "captured" era um status gravado por esta função (10/11/2026→29/11/2026);
+  // a partir de 30/11/2026 ela nunca mais escreve isso — mas uma linha antiga
+  // do banco ainda pode trazer esse valor, então o early-return continua
+  // reconhecendo os 4 estados "já em andamento" pra não resetar nada à toa.
   if (!sourceChanged && ["captured", "pending", "processing", "ready"].includes(previous.status)) {
-    return res.status(200).json({ ok: true, queued: previous.status === "pending" || previous.status === "processing", unchanged: true, video_url: post.video_url, metrics });
+    return res.status(200).json({ ok: true, queued: previous.status === "pending" || previous.status === "processing" || previous.status === "captured", unchanged: true, video_url: post.video_url, metrics });
   }
-  // 10/11/2026 — Roberto: "não quero mais nada montado automaticamente...
-  // quero que o vídeo venha original 100% sem recortes nem nada, eu faço as
-  // montagens e recortes necessários". Antes, registrar a fonte aqui já
-  // deixava o template em status:"pending" — o próximo tick do render-job
-  // pegava e montava sozinho, sem ninguém ter pedido. Agora fica em
-  // "captured": vídeo cru salvo, visível no admin, mas invisível pro
-  // seletor de handleReelsRenderJob (que só escolhe "pending"/"error"/
-  // "processing" preso) — nunca monta sozinho. A ÚNICA forma de entrar na
-  // fila de montagem passa a ser handleReelsSetLayout, disparado quando
-  // Roberto de fato clica em "Aplicar e remontar" no editor.
+  // 30/11/2026 — Roberto reverteu explicitamente o pedido de 10/11/2026:
+  // "eu quero que os videos ja venham montados no padrao default que mandei
+  // voce gerar. ele precisa vir aqui ja montado!!!!!!!!!! quando eu clicar
+  // pra editar, abre todo o editor com todas as funcionalidades." Volta a
+  // entrar direto em status:"pending" (handleReelsRenderJob pega no próximo
+  // disparo, monta sozinho com o template padrão — moldura dourada, header
+  // maior, manchete default) + dispara o workflow na hora em vez de esperar.
+  // O editor (handleReelsSetLayout) continua 100% funcional pra customizar.
   metrics.instagram_reel_template = {
     version: REELS_TEMPLATE_VERSION,
-    status: "captured",
+    status: "pending",
     source_url: sourceUrl,
     queued_at: new Date().toISOString(),
     attempts: sourceChanged ? 0 : Number(previous.attempts || 0)
@@ -2300,8 +2732,9 @@ async function handleReelsSetSource(req, res, body) {
   if (sourceChanged) delete metrics.instagram_reel;
   const { error } = await supabase.from("posts").update({ video_url: sourceUrl, metrics, updated_at: new Date().toISOString() }).eq("id", postId);
   if (error) throw error;
-  await writeLog("info", `[reels-render] vídeo bruto capturado, aguardando montagem manual: ${post.titulo || postId}`);
-  return res.status(200).json({ ok: true, queued: false, captured: true, video_url: sourceUrl, metrics });
+  await _dispatchReelsWorkflowAgora().catch(() => {});
+  await writeLog("info", `[reels-render] vídeo capturado, na fila pra montagem automática: ${post.titulo || postId}`);
+  return res.status(200).json({ ok: true, queued: true, captured: true, video_url: sourceUrl, metrics });
 }
 
 async function handleReelsRenderJob(req, res, body) {
@@ -2315,11 +2748,45 @@ async function handleReelsRenderJob(req, res, body) {
   // ação específica de Roberto em um Reel (essas são reels_set_source/
   // reels_set_layout/reels_aprovar/reels_publish, ações próprias, não
   // tocadas por este gate) — então bloquear aqui sempre é seguro.
+  // 19/11/2026 — Roberto, furioso, com evidência real (vídeos editados por ele
+  // há 5h continuavam em "processing"/"pending" sem avançar): "A PAUSA DO
+  // SISTEMA NAO DEVE INTERFERIR ACOES MANUAIS COMO ESTAS, EU AVISEI VOCE".
+  // Causa raiz real confirmada (query direta em produção): 5 posts com
+  // metrics.instagram_reel_template.priority_at setado por reels_set_layout
+  // (edição manual dele) ficaram parados em status "pending" por horas,
+  // atravessando a janela 00h-06h BRT inteira — pausaNoturnaAtiva() bloqueava
+  // ESTE caso exatamente como bloqueia uma varredura automática de rotina,
+  // sem nenhuma distinção. `soPrioridade` (lido aqui, ANTES dos 2 gates, não
+  // só depois no filtro de elegibilidade) é o sinal real e já existente de
+  // que esta chamada é a "rodada prioridade" disparada na hora por
+  // handleReelsSetLayout (ver _dispatchReelsWorkflowAgora/instagram-auto.yml,
+  // grupo "-prioridade") — nunca a varredura automática de 10 em 10 min.
+  // Fix: só a pausa AUTOMÁTICA noturna abre exceção pra isso. O Interruptor
+  // Geral (sistemaGeralLigado) continua absoluto, sem exceção nenhuma — foi
+  // desenhado por Roberto, nas próprias palavras dele (14/11/2026), pra
+  // parar "TODO O SISTEMA, TUDO!" quando ele mesmo decide desligar — isso
+  // nunca foi o alvo da reclamação de agora, que é especificamente sobre "a
+  // pausa" (o gate automático por horário), não sobre o botão manual.
+  const soPrioridadeGate = body?.prioridade === true;
   if (!(await sistemaGeralLigado())) return res.status(200).json({ ok: true, job: null, reason: "sistema_geral_pausado" });
+  // 19/11/2026 — interruptor dedicado de captura (ver reelsCapturaLigada()
+  // acima). Decisão ORIGINAL (absoluta, sem bypass) estava ERRADA — Roberto
+  // corrigiu em 20/11/2026, com a mesma frase que já tinha usado pra pausa
+  // noturna poucas horas antes: "O SISTEMA DEVE TER A PAUSA PRA CAPTURAR
+  // NOVOS CONTEUDOS MAS NAO DEVE TRAVAR MINHAS ACOES MANUAIS". A pausa é
+  // pra parar a DESCOBERTA/varredura automática de vídeo novo (robô de
+  // TikTok, Bacci, links) — nunca pra travar uma ação que ele mesmo tomou
+  // (editar layout/enquadramento, aprovar), que já chega aqui com
+  // soPrioridadeGate=true (reels_set_layout sempre seta priority_at +
+  // dispara com prioridade:true). Mesmo bypass já usado abaixo pra
+  // pausaNoturnaAtiva() — os dois pausam só a varredura de rotina.
+  if (!soPrioridadeGate && !(await reelsCapturaLigada())) return res.status(200).json({ ok: true, job: null, reason: "captura_de_reels_pausada" });
   // 18/11/2026 — gate automático pela janela 06h-00h BRT (ver comentário em
   // pausaNoturnaAtiva() acima) — além do toggle manual, nunca inicia uma
-  // nova captura/render de Reel durante a pausa noturna.
-  if (pausaNoturnaAtiva()) return res.status(200).json({ ok: true, job: null, reason: "pausado_madrugada" });
+  // nova captura/render de Reel durante a pausa noturna. EXCETO quando é a
+  // rodada de prioridade de uma edição manual de Roberto (ver comentário
+  // acima, 19/11/2026) — essa nunca pode ficar presa esperando até 06h.
+  if (!soPrioridadeGate && pausaNoturnaAtiva()) return res.status(200).json({ ok: true, job: null, reason: "pausado_madrugada" });
 
   // 21/09/2026 — 🔴 causa raiz real confirmada com dado de produção (13.887
   // posts têm updated_at mais antigo que um vídeo pendente de 9h atrás, e
@@ -2333,12 +2800,35 @@ async function handleReelsRenderJob(req, res, body) {
   // Fix: filtra por instagram_reel_template presente ANTES do limit — o
   // pool real de candidatos é pequeno (dezenas, não milhares), então um
   // limit generoso já cobre folga de sobra sem custo de performance.
+  //
+  // 29/11/2026 — 🔴 MESMO BUG, EM SENTIDO INVERTIDO, VOLTOU A ACONTECER —
+  // Roberto: "Você fez alguma merda! Não funciona nem o que pedi pra você
+  // fazer de novo, nem o que tinha de antigo!" Confirmado com dado real de
+  // produção (REST direto no Supabase, não suposição): 584 posts tinham
+  // ALGUM instagram_reel_template (publicado/pendente), mas só 4 estavam
+  // de fato em status "pending" (elegíveis pro filtro de JS abaixo) — 483
+  // em "captured" (vídeo baixado, aguardando reels_set_source escolher ele;
+  // NUNCA elegível aqui) e 83 em "ready" (já renderizado, só falta
+  // publicar; também nunca elegível aqui). A query SQL não filtrava por
+  // status do template — só por "tem algum template" — então o
+  // `.limit(500)` pegava os 500 mais ANTIGOS (ordenados por updated_at
+  // ASC) sem distinguir "nunca vai ser escolhido" de "pode ser escolhido
+  // agora". Com 483+83=566 > 500, pelo menos 66 "captured"/"ready" mais
+  // antigos sempre enchiam o limit inteiro, empurrando os 4 "pending"
+  // reais (sempre os mais RECENTES, por serem acabados de enfileirar/
+  // editar) pra fora do corte — inclusive uma edição manual de Roberto no
+  // admin, feita segundos antes do job rodar ("o que pedi de novo") e um
+  // pending antigo que já estava esperando há horas ("o que tinha de
+  // antigo"). Fix: filtra por status do template ANTES do limit — reduz
+  // o pool pra só o que o filtro de JS abaixo pode de fato escolher
+  // (pending/error/processing), testado contra produção real (584 -> 4).
   const staleBefore = new Date(Date.now() - 2 * 3600 * 1000).toISOString();
   const { data: candidates, error } = await supabase
     .from("posts")
     .select("id,titulo,imagem,conteudo,comentario_fixado,user_tags,subcategoria,video_url,metrics,status,ig_account_id,published_at,created_at,updated_at")
     .in("status", ["publicado", "pendente"])
     .not("metrics->instagram_reel_template", "is", null)
+    .in("metrics->instagram_reel_template->>status", ["pending", "error", "processing"])
     .order("updated_at", { ascending: true })
     .limit(500);
   if (error) throw error;
@@ -2372,7 +2862,7 @@ async function handleReelsRenderJob(req, res, body) {
   // Pedido feito por ele no admin (priority_at) passa na frente de tudo, e
   // a rodada "prioridade" (disparada na hora pelo reels_set_layout) só
   // pega esses pedidos.
-  const soPrioridade = body?.prioridade === true;
+  const soPrioridade = soPrioridadeGate; // mesmo valor já lido no topo da função (19/11/2026), reaproveitado aqui
   const elegiveis = (candidates || [])
     .map((post) => ({ post, template: _reelsTemplate(post.metrics) }))
     .filter(({ template }) => {
@@ -2908,6 +3398,52 @@ function _reelsSanitizarManchete(raw) {
 // pra não confundir. null = usa a cor padrão (laranja) do render script.
 function _reelsSanitizarBordaCor(raw) {
   return /^#[0-9a-f]{6}$/i.test(String(raw || "")) ? String(raw).toLowerCase() : null;
+}
+
+// 01/12/2026 — Roberto: "EU QUERO ESSA BUCETA DE EDITOR IDENTICO AO EDITOR
+// DOS REELS... IGUAL EM TODAS AS FUNCIONALIDADES". Equivalentes 1:1 das
+// sanitizações acima pro Feed — mesmas regras de posicionamento/tamanho/
+// fonte/cor, só a referência de altura muda: o quadro de referência do
+// Feed é 1080x1350 (proporção 4:5 real de 1440x1800, ver SCALE/px() em
+// core/instagram_image.js), não 1080x1920 como o Reel. `_reelsSanitizarHighlights`/
+// `_reelsSanitizarBordaCor` são genéricos (sem nenhuma dependência de
+// dimensão de quadro) e reaproveitados diretamente, sem duplicar.
+function _feedSanitizarLayout(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const crop = raw.crop && typeof raw.crop === "object" ? raw.crop : {};
+  const rect = raw.rect && typeof raw.rect === "object" ? raw.rect : null;
+  if (!rect) return null;
+  const frac = (v) => { const n = Number(v); return Number.isFinite(n) ? Math.max(0, Math.min(0.9, Math.round(n * 10000) / 10000)) : 0; };
+  const c = { l: frac(crop.l), t: frac(crop.t), r: frac(crop.r), b: frac(crop.b) };
+  if (c.l + c.r > 0.95 || c.t + c.b > 0.95) return null;
+  const vals = [rect.x, rect.y, rect.w, rect.h].map(Number);
+  if (!vals.every(Number.isFinite)) return null;
+  const [x, y, w, h] = vals;
+  if (w < 40 || h < 40 || w > 4320 || h > 4320) return null;
+  if (x < -4320 || x > 1080 || y < -4320 || y > 1350) return null;
+  return { crop: c, rect: { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h) } };
+}
+const FEED_HEADLINE_FONTS = new Set(["inter", "anton", "oswald", "montserrat", "poppins"]);
+function _feedSanitizarManchete(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const num = (v, min, max) => { if (v == null || v === "") return null; const n = Number(v); return Number.isFinite(n) ? Math.max(min, Math.min(max, Math.round(n))) : null; };
+  const hex = (v, def) => /^#[0-9a-f]{6}$/i.test(String(v || "")) ? String(v).toLowerCase() : def;
+  const estilo = raw.estilo === "moldura" ? "moldura" : "texto";
+  return {
+    oculta: raw.oculta === true,
+    texto: typeof raw.texto === "string" ? raw.texto.replace(/\s+/g, " ").trim().slice(0, 240) : "",
+    maiusculas: raw.maiusculas !== false,
+    tamanho: num(raw.tamanho, 20, 120),
+    largura: num(raw.largura, 300, 1040),
+    x: num(raw.x, 0, 1080),
+    y: num(raw.y, 0, 1330),
+    cor: hex(raw.cor, estilo === "moldura" ? "#000000" : "#ffffff"),
+    cor_destaque: hex(raw.cor_destaque, "#f28c22"),
+    fonte: typeof raw.fonte === "string" && FEED_HEADLINE_FONTS.has(raw.fonte) ? raw.fonte : "inter",
+    estilo,
+    cor_fundo: hex(raw.cor_fundo, "#F7FA14"),
+    highlights: _reelsSanitizarHighlights(raw.highlights)
+  };
 }
 
 async function handleReelsSetLayout(req, res, body) {
@@ -3619,7 +4155,12 @@ async function _dispatchReelsWorkflowAgora(inputs) {
 
 async function handleDispatchReelsWorkflow(req, res, body) {
   if (!checkAdmin(req, body)) return res.status(401).json({ ok: false, error: "unauthorized" });
-  const result = await _dispatchReelsWorkflowAgora();
+  // 30/11/2026 — bridge também precisa repassar prioridade (ver enfileirarReelSeHouver,
+  // api/run_portal.js): sem isso, um vídeo capturado via submissão manual de Roberto
+  // (origem:"manual") disparava este endpoint mas sempre em modo "plain", batendo na
+  // pausaNoturnaAtiva() de handleReelsRenderJob igual a uma varredura automática.
+  const prioridade = String(body?.prioridade || req.query?.prioridade || "") === "1";
+  const result = await _dispatchReelsWorkflowAgora(prioridade ? { prioridade: "1" } : undefined);
   return res.status(200).json(result);
 }
 
@@ -3645,7 +4186,8 @@ async function handleTrackView(res, body) {
 
 // Roberto (31/07/2026): apenas estes colunistas devem aparecer em qualquer lugar do portal.
 // flavio-breghiroli adicionado em 16/11/2026 (colunista de Tecnologia, Ciência e Inovação).
-const ALLOWED_COLUNISTAS_SLUGS = ["roberto-terrasan", "beta-ferreira", "adriana-ferreira", "michele-froiz", "prof-marcos-pizzolatto", "taisa-da-fonseca", "flavio-breghiroli"];
+// aline-penedo-garcia adicionada em 23/11/2026 (colunista de Política).
+const ALLOWED_COLUNISTAS_SLUGS = ["roberto-terrasan", "beta-ferreira", "adriana-ferreira", "michele-froiz", "prof-marcos-pizzolatto", "taisa-da-fonseca", "flavio-breghiroli", "aline-penedo-garcia"];
 
 async function handleListColunistas(res) {
   let { data, error } = await supabase
@@ -3843,6 +4385,25 @@ async function handleListPostsColunista(req, res) {
   return res.status(200).json({ ok: true, posts: posts || [] });
 }
 
+// 07/12/2026 — Task #8 (auditoria): public/admin/colunista/index.html
+// (portal de autoatendimento do colunista) hardcodeava a JWT real de
+// service_role em texto puro, só pra usar sb.storage.from('posts-images')
+// (upload de imagem direto do navegador pro Storage — nunca pra consultar
+// tabela nenhuma, isso já vai todo via fetch()/action autenticada). Mesma
+// validação de sessão de handleListPostsColunista() acima — um colunista só
+// consegue a chave DEPOIS de logar de verdade com o próprio token dele.
+async function handleGetColunistaUploadKey(req, res) {
+  const colunista_id = req.query?.colunista_id;
+  const token = req.query?.token;
+  if (!colunista_id || !token) return res.status(401).json({ ok: false, error: "colunista_id e token obrigatorios" });
+  const { data: col, error } = await supabase.from("colunistas")
+    .select("id,ativo,session_token").eq("id", colunista_id).maybeSingle();
+  if (error || !col) return res.status(401).json({ ok: false, error: "colunista nao encontrado" });
+  if (!col.ativo) return res.status(403).json({ ok: false, error: "colunista inativo" });
+  if (col.session_token !== token) return res.status(401).json({ ok: false, error: "token invalido" });
+  return res.status(200).json({ ok: true, key: SUPABASE_KEY });
+}
+
 // 31/08/2026 — NOVO. Suporta "Devolver para revisão" e "Revisar com IA" em
 // Postagens() (public/admin/index.html) — antes as duas chamavam POST
 // /api/editor_ia, uma action que nunca teve handler em lugar nenhum (mesma
@@ -3911,6 +4472,85 @@ async function handleReelsGerarMateria(req, res, body) {
   }
 }
 
+// 07/12/2026 — Task #15 (auditoria): /api/inteligencia (vercel.json linha
+// 122, dest=/api/manage?action=inteligencia) nunca teve handler EM LUGAR
+// NENHUM desde que a Suite OVC Inteligência foi criada (29/05/2026, "26
+// ferramentas") — mesma causa raiz já documentada acima pro Editor IA
+// (/api/editor_ia) e pro "Revisar com IA". Toda chamada real caía no
+// fallback genérico do dispatcher ("acao_indisponivel_no_modo_emergencia")
+// e a página inteira (public/inteligencia.html + public/inteligencia/,
+// via public/js/inteligencia.js + inteligencia-suite.js) sempre devolveu
+// só texto canned local — os 24 botões de ferramenta (reescrever,
+// resumidor, corretor, tradutor, humanizar, detector-ia,
+// email-profissional, whatsapp-pro, reformular-tom, resposta-critica,
+// roteiro-conversa, reclamacao, recurso-multa, carta-apresentacao,
+// peticao-simples, discurso, mensagem-especial, bio-perfil, ata-reuniao,
+// descricao-produto, proposta-comercial, gerador-nome, roteiro-video,
+// gerador-piada) e o assistente de chat/planejamento (dia, CRM, negócio,
+// documentos, radar) nunca geraram resposta real de IA.
+//
+// Fix: handler real, único kernel genérico (não o MASTER_PROMPT — Regra
+// Zero-B intacta, zero relação), que lê a instrução certa a partir do
+// `tool` recebido. `inteligencia-suite.js`'s askAi() mandava sempre
+// tool:'reescrever' hardcoded (achado literal da auditoria) — trocado
+// pra 'assistente-livre', a única entrada do mapa pensada pra pedido em
+// linguagem livre (plano do dia, follow-up de CRM, análise de documento
+// etc.), em vez de forçar todo esse conteúdo variado pela instrução de
+// "reescrever um texto".
+//
+// Sem checkAdmin() de propósito: a página não tem autenticação real ainda
+// (o formulário de login em public/inteligencia.html nunca é ligado a
+// nenhum fetch — achado separado, fora do escopo deste fix, reportado a
+// Roberto) e o frontend nunca manda token nenhum nesta chamada — exigir
+// auth aqui quebraria a ferramenta pra todo mundo, inclusive pro próprio
+// Roberto, sem mudar nada na própria página.
+const INTELIGENCIA_TOOL_INSTRUCOES = {
+  "reescrever": "Reescreva o texto abaixo com outras palavras, mantendo o sentido original.",
+  "resumidor": "Resuma o texto abaixo de forma clara e objetiva.",
+  "corretor": "Corrija a ortografia e a gramática do texto abaixo, mantendo o estilo e o sentido original.",
+  "tradutor": "Traduza o texto abaixo (para o idioma indicado nas preferências, ou para inglês se nenhum for indicado).",
+  "humanizar": "Reescreva o texto abaixo de forma mais humana e natural, removendo qualquer tom robótico ou genérico de IA.",
+  "detector-ia": "Analise se o texto abaixo parece ter sido escrito por uma IA generativa. Explique objetivamente os sinais encontrados (ou a ausência deles).",
+  "email-profissional": "Transforme o texto abaixo em um e-mail profissional, bem estruturado, com saudação e assinatura.",
+  "whatsapp-pro": "Transforme o texto abaixo em uma mensagem profissional para WhatsApp — direta, cordial, sem enrolação.",
+  "reformular-tom": "Reformule o tom do texto abaixo conforme indicado nas preferências (ex: mais formal, mais informal, mais assertivo).",
+  "resposta-critica": "Elabore uma resposta profissional e equilibrada à crítica descrita no texto abaixo.",
+  "roteiro-conversa": "Crie um roteiro de conversa/atendimento a partir do contexto abaixo.",
+  "reclamacao": "Redija uma reclamação formal a partir do contexto abaixo.",
+  "recurso-multa": "Redija um recurso de multa a partir do contexto abaixo.",
+  "carta-apresentacao": "Redija uma carta de apresentação profissional a partir do contexto abaixo.",
+  "peticao-simples": "Redija uma petição simples a partir do contexto abaixo.",
+  "discurso": "Redija um discurso a partir do contexto abaixo.",
+  "mensagem-especial": "Redija uma mensagem especial (aniversário, agradecimento, felicitação etc.) a partir do contexto abaixo.",
+  "bio-perfil": "Redija uma bio de perfil a partir do contexto abaixo.",
+  "ata-reuniao": "Redija uma ata de reunião a partir do contexto abaixo.",
+  "descricao-produto": "Redija uma descrição de produto, persuasiva e clara, a partir do contexto abaixo.",
+  "proposta-comercial": "Redija uma proposta comercial a partir do contexto abaixo.",
+  "gerador-nome": "Gere boas sugestões de nome a partir do contexto abaixo.",
+  "roteiro-video": "Redija um roteiro de vídeo a partir do contexto abaixo.",
+  "gerador-piada": "Crie uma piada curta e bem-humorada a partir do contexto abaixo.",
+  "assistente-livre": "Responda de forma útil, prática e direta ao pedido abaixo — se for planejamento do dia, follow-up de CRM, análise de documento ou oportunidade de negócio, entregue algo pronto para uso imediato, sem rodeios."
+};
+async function handleInteligencia(req, res, body) {
+  const tool = String(body?.tool || "").trim();
+  const text = String(body?.text || "").trim();
+  const options = body?.options && typeof body.options === "object" ? body.options : {};
+  if (!text) return res.status(200).json({ ok: false, error: "Texto vazio." });
+  const instrucao = INTELIGENCIA_TOOL_INSTRUCOES[tool] || INTELIGENCIA_TOOL_INSTRUCOES["assistente-livre"];
+  const prefsTxt = Object.keys(options).length
+    ? "\n\n(Preferências informadas: " + Object.entries(options).map(([k, v]) => `${k}=${v}`).join(", ") + ")"
+    : "";
+  const kernel = `Você é um assistente de redação do portal O Valor Capital, sempre em português do Brasil. ${instrucao} Responda só com o resultado final — sem comentar o que vai fazer, sem aspas envolvendo o texto todo, sem markdown.`;
+  try {
+    const raw = await callIA(kernel, text + prefsTxt, 1536);
+    const resultado = String(raw || "").trim();
+    if (!resultado) throw new Error("Resposta vazia");
+    return res.status(200).json({ ok: true, result: resultado });
+  } catch (e) {
+    return res.status(200).json({ ok: false, error: e.message || "Falha ao gerar resposta." });
+  }
+}
+
 // 31/08/2026 — NOVO. Espelha COLUNISTAS_COM_IA/COLUNISTAS_PERFIS do admin
 // (public/admin/index.html) — só os 5 colunistas com IA habilitada (tag/bio
 // copiados de lá, mantidos em sincronia manualmente já que o admin não
@@ -3922,6 +4562,174 @@ const COLUNA_PERSONAS = {
   "michele-froiz":    { nome: "Michele Froiz",     tag: "Colunista Comportamento", bio: "Leve, sutil, fala a língua da galera sem perder substância." },
   "coluna-ovc":       { nome: "Coluna OVC",        tag: "Voz Institucional", bio: "Padrão editorial OVC estilo coluna. Conservador, analítico, factual." }
 };
+
+// ══════════════════════════════════════════════════════════════════════
+// ESTRUTURA PADRÃO DE COLUNISTAS — 27/11/2026, REGRA INVIOLÁVEL (Roberto).
+// Toda coluna, sem exceção, publicada por qualquer caminho (manual/
+// emergência via admin_colunista_post, gerada por IA via gerar_coluna,
+// submissão do próprio colunista via submit_colunista_post, OU criação/
+// edição direta no admin via saveEdit()), SEMPRE leva "COLUNA <Nome
+// completo>" + @handle do colunista + data por extenso (cada um em linha
+// própria), e no fim o aviso jurídico de que a opinião do colunista não
+// reflete necessariamente a do veículo. Nunca mais manual/opcional — é
+// aplicado automaticamente em toda publicação, não importa a porta de
+// entrada.
+//
+// 02/12/2026 — Roberto, ordem explícita e repetida: "isso precisa ser
+// travado e padrao, nao importa a porta de entrada do conteudo, se for
+// colunista, precisa ter o padrao intocavel". wrapColunaConteudo() só
+// protege quem já passa por ela (os 3 chamadores de sempre); a falha real
+// reportada foi saveEdit() (public/admin/index.html), que grava direto no
+// Supabase do navegador sem nunca chamar nada daqui. Fix de verdade:
+// aplicarPadraoColunaSeAplicavel() — idempotente (sempre remove qualquer
+// cabeçalho/rodapé de coluna já presente, formato antigo OU novo, antes de
+// reaplicar), exposta via nova action `aplicar_padrao_coluna` (ver
+// handleAplicarPadraoColuna), chamada por saveEdit() antes de gravar, e
+// também protegendo editar_aprovar (hoje orfã no frontend, mas defendida do
+// mesmo jeito caso algum dia volte a ser usada).
+const COLUNISTA_LABEL = {
+  "roberto-terrasan":       "COLUNA DO TERRASAN",
+  "beta-ferreira":          "COLUNA DA BETA FERREIRA",
+  "adriana-ferreira":       "COLUNA DA ADRIANA FERREIRA",
+  "michele-froiz":          "COLUNA DA MICHELE FROIZ",
+  "flavio-breghiroli":      "COLUNA DO FLÁVIO BREGHIROLI",
+  "aline-penedo-garcia":    "COLUNA DA ALINE PENEDO GARCIA",
+  "taisa-da-fonseca":       "COLUNA DA TAÍSA DA FONSECA",
+  "prof-marcos-pizzolatto": "COLUNA DO PROF. MARCOS PIZZOLATTO",
+  "coluna-ovc":             "COLUNA OVC"
+};
+// Nome completo (sem "COLUNA DO/DA"), usado no cabeçalho oficial atual
+// ("COLUNA <Nome>", formato pedido por Roberto em 02/12/2026) — mantido
+// alinhado por olho com COLUNISTA_LABEL acima.
+const COLUNISTA_NOME_COMPLETO = {
+  "roberto-terrasan":       "Roberto Terrasan",
+  "beta-ferreira":          "Beta Ferreira",
+  "adriana-ferreira":       "Adriana Ferreira",
+  "michele-froiz":          "Michele Froiz",
+  "flavio-breghiroli":      "Flávio Breghiroli",
+  "aline-penedo-garcia":    "Aline Penedo Garcia",
+  "taisa-da-fonseca":       "Taísa da Fonseca",
+  "prof-marcos-pizzolatto": "Prof. Marcos Pizzolatto",
+  "coluna-ovc":             "Redação OVC"
+};
+// Mesmos handles de core/instagram.js (COLUNISTA_INSTAGRAM) — duplicado
+// aqui de propósito, sem import cruzado, mesmo padrão já usado no projeto
+// pra evitar qualquer risco de import estático de módulo pesado.
+const COLUNISTA_INSTAGRAM_HANDLE = {
+  "roberto-terrasan":    "oterrasan",
+  "beta-ferreira":       "souabetaferreira",
+  "adriana-ferreira":    "adriana.ferreirasp",
+  "michele-froiz":       "amichelefroes",
+  "flavio-breghiroli":   "com.flavio.breghiroli.garcia",
+  "aline-penedo-garcia": "alinepenedogarcia",
+  "taisa-da-fonseca":    "taisadafonseca"
+};
+// 02/12/2026 — BUG REAL (print real de Roberto: coluna da Taísa da Fonseca
+// saiu publicada com o corpo inteiro num único bloco de texto corrido, sem
+// nenhum parágrafo real). wrapColunaConteudo() sempre recebeu o `conteudo`
+// cru e só envolveu cabeçalho/rodapé com <p> de verdade — o corpo em si
+// nunca passava por nenhuma normalização. Isso quebra sempre que alguém
+// (colunista via handleSubmitColunistaPost, ou Roberto via upload manual de
+// emergência em handleAdminColunistaPost) cola texto de um documento/
+// WhatsApp num textarea simples: o texto vem só com quebras de linha
+// (\n\n entre parágrafos), que HTML ignora visualmente — só <p>/<br>
+// quebram linha de verdade. Fix: normaliza o corpo ANTES de envolver — se
+// já tiver alguma tag de bloco real (<p>/<div>/<br>/<li>/<h1-6>), assume
+// que já veio formatado (ex: rewriteColuna(), a geração por IA, já devolve
+// HTML com <p>) e não mexe; senão, trata como texto puro e quebra em
+// parágrafos reais nas linhas em branco, preservando quebra simples dentro
+// do mesmo parágrafo como espaço.
+function normalizarParagrafosTextoPuro(texto) {
+  const t = String(texto || "").trim();
+  if (!t) return "";
+  if (/<(p|div|br|li|h[1-6])\b/i.test(t)) return t;
+  return t.split(/\n\s*\n+/)
+    .map(bloco => bloco.replace(/\n+/g, " ").replace(/\s+/g, " ").trim())
+    .filter(Boolean)
+    .map(bloco => `<p>${bloco}</p>`)
+    .join("");
+}
+// Remove, de forma estrutural (nunca por string exata — sobrevive a
+// qualquer ajuste futuro de texto do cabeçalho/rodapé), qualquer cabeçalho/
+// rodapé de coluna já presente no conteúdo — formato antigo ("COLUNA DO X
+// · data" numa linha + "@handle · @ovalorcapital" noutra) OU o novo
+// ("COLUNA <Nome>" / "@handle" / "data", cada um em <p> próprio). Garante
+// que aplicarPadraoColunaSeAplicavel() seja idempotente: reeditar uma
+// coluna já formatada nunca duplica cabeçalho/rodapé.
+function removerCabecalhoRodapeColunaAntigo(conteudo) {
+  let t = String(conteudo || "").trim();
+  const headerBlockRe = /^<p[^>]*>([\s\S]*?)<\/p>\s*/i;
+  for (let i = 0; i < 4; i++) {
+    const m = t.match(headerBlockRe);
+    if (!m) break;
+    const inner = m[1].replace(/<[^>]+>/g, "").trim();
+    const pareceTitulo = /\bCOLUNA\b/i.test(inner);
+    const pareceLinhaDeHandle = /^@[\w.]+(\s*·\s*@[\w.]+)?$/.test(inner);
+    const pareceLinhaDeData = /^\d{1,2}\s+de\s+\p{L}+\s+de\s+\d{4}$/iu.test(inner);
+    if (!pareceTitulo && !pareceLinhaDeHandle && !pareceLinhaDeData) break;
+    t = t.slice(m[0].length);
+  }
+  const footerBlockRe = /<p[^>]*>(?:(?!<\/p>)[\s\S])*?opini[ãa]o dos colunistas(?:(?!<\/p>)[\s\S])*?<\/p>\s*$/i;
+  while (footerBlockRe.test(t)) t = t.replace(footerBlockRe, "").trimEnd();
+  return t.trim();
+}
+function wrapColunaConteudo(conteudo, slug) {
+  const nome = COLUNISTA_NOME_COMPLETO[slug] || COLUNISTA_LABEL[slug] || "Redação OVC";
+  const dataExtenso = new Date().toLocaleDateString("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "long", year: "numeric" });
+  const handle = COLUNISTA_INSTAGRAM_HANDLE[slug];
+  const linhaHandle = `<p>@${handle || "ovalorcapital"}</p>`;
+  const cabecalho = `<p><strong>COLUNA ${nome}</strong></p>${linhaHandle}<p>${dataExtenso}</p>`;
+  const rodape = `<p><em>A opinião dos colunistas não reflete necessariamente a opinião do portal O Valor Capital e do Grupo Terrasan.</em></p>`;
+  return cabecalho + normalizarParagrafosTextoPuro(conteudo) + rodape;
+}
+// Ponto único de enforcement, chamado em TODO caminho que grava
+// posts.conteudo de um post de colunista — "intocável", não importa a
+// porta de entrada (ver handleAplicarPadraoColuna, usado por saveEdit() no
+// admin). Slug fora de ALLOWED_COLUNISTAS_SLUGS = no-op (devolve o
+// conteúdo intocado — nunca força formato de coluna numa matéria comum).
+function aplicarPadraoColunaSeAplicavel(conteudo, subcategoriaSlug) {
+  const slug = String(subcategoriaSlug || "").toLowerCase();
+  if (!ALLOWED_COLUNISTAS_SLUGS.includes(slug)) return conteudo;
+  return wrapColunaConteudo(removerCabecalhoRodapeColunaAntigo(conteudo), slug);
+}
+// Action nova (02/12/2026) — saveEdit() no admin grava DIRETO no Supabase
+// do navegador, sem passar por nenhum handler daqui; esta é a ponte que dá
+// a ele (e a qualquer chamador futuro) o enforcement oficial antes de
+// salvar. Só transforma texto, nunca toca no banco; autenticada como
+// qualquer outra ação de escrita do admin.
+async function handleAplicarPadraoColuna(req, res, body) {
+  if (!checkAdmin(req, body)) return res.status(401).json({ ok: false, error: "unauthorized" });
+  const conteudo = String(body?.conteudo || "");
+  return res.status(200).json({ ok: true, conteudo: aplicarPadraoColunaSeAplicavel(conteudo, body?.subcategoria_slug) });
+}
+// 06/12/2026 — correção em lote dos posts pendentes de colunista: nenhuma
+// action existente atualiza só o `conteudo` sem também forçar status=
+// publicado (editar_aprovar sempre publica). Essa aqui nunca toca em
+// status/approved/published_at — só o texto, mantendo o post exatamente no
+// estágio em que já estava (pendente ou publicado). Reaproveitável pra
+// qualquer correção de conteúdo futura que não deva mudar o estágio do post.
+async function handleEditarConteudo(req, res, body) {
+  if (!checkAdmin(req, body)) return res.status(401).json({ ok: false, error: "unauthorized" });
+  const id = String(body?.id || "");
+  if (!id || typeof body?.conteudo !== "string") return res.status(400).json({ ok: false, error: "missing_params" });
+  const { error } = await supabase.from("posts").update({ conteudo: body.conteudo, updated_at: new Date().toISOString() }).eq("id", id);
+  if (error) return res.status(500).json({ ok: false, error: error.message });
+  return res.status(200).json({ ok: true, id });
+}
+// 06/12/2026 — simétrica a handleEditarConteudo: ler 1 post por id, com
+// autenticação de admin (não precisa de sessão/token de colunista como
+// list_posts_colunista). Usada pra correções em lote fora do fluxo normal
+// de edição no admin (ex: corrigir conteúdo de posts pendentes achados por
+// diagnóstico, sem ter a senha de nenhum colunista em mãos).
+async function handleGetPost(req, res, body) {
+  if (!checkAdmin(req, body)) return res.status(401).json({ ok: false, error: "unauthorized" });
+  const id = String(body?.id || req.query?.id || "");
+  if (!id) return res.status(400).json({ ok: false, error: "missing_params" });
+  const { data, error } = await supabase.from("posts").select("id,titulo,conteudo,subcategoria_slug,status,imagem,comentario_fixado").eq("id", id).maybeSingle();
+  if (error) return res.status(500).json({ ok: false, error: error.message });
+  if (!data) return res.status(404).json({ ok: false, error: "not_found" });
+  return res.status(200).json({ ok: true, post: data });
+}
 
 // 31/08/2026 — NOVO. "Editor de Colunas" (aba EditorColunas do admin) chamava
 // esta action sem NENHUM handler existir (grep confirmado) — sempre caía no
@@ -3940,7 +4748,7 @@ async function handleGerarColuna(req, res, body) {
     const { titulo, corpo } = await rewriteColuna(persona.nome, persona.tag, persona.bio, tema, body.referencias || "", body.contexto || "");
     const hash = crypto.createHash("md5").update(slug + "_" + tema.slice(0, 100) + "_" + Date.now()).digest("hex");
     const post = {
-      titulo, conteudo: corpo,
+      titulo, conteudo: wrapColunaConteudo(corpo, slug),
       comentario_fixado: "",
       imagem: null, hash,
       status: "pendente", approved: false,
@@ -4031,7 +4839,7 @@ async function handleSubmitColunistaPost(req, res, body) {
 
   const post = {
     titulo: tituloClean,
-    conteudo: String(conteudo).trim(),
+    conteudo: wrapColunaConteudo(String(conteudo).trim(), slug),
     imagem: imagem || null,
     hash,
     status: "pendente",
@@ -4065,7 +4873,7 @@ async function handleAdminColunistaPost(req, res, body) {
 
   const post = {
     titulo: tituloClean,
-    conteudo: String(conteudo).trim(),
+    conteudo: wrapColunaConteudo(String(conteudo).trim(), subcSlug),
     imagem: imagem || null,
     hash,
     status: "publicado",

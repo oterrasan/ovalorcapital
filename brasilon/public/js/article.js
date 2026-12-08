@@ -2,8 +2,10 @@
 // SSR de api/article.js). O corpo já vem em HTML puro (mesmo padrão dos
 // kernels de IA do OVC) — nunca escapar, só injetar direto.
 (function () {
-  var CAT_LABEL = { "brasil-on": "Brasil ON", politica: "Política", policia: "Polícia", futebol: "Futebol" };
-  var CAT_SLUG = { "brasil-on": "brasil-on", politica: "politica", policia: "policia", futebol: "futebol" };
+  // 07/12/2026 — Task #11 (auditoria): mesma falta de "giro" já corrigida em
+  // blocks.js e já presente em brasilon/api/article.js (backend).
+  var CAT_LABEL = { "brasil-on": "Brasil ON", politica: "Política", policia: "Polícia", futebol: "Futebol", giro: "Giro" };
+  var CAT_SLUG = { "brasil-on": "brasil-on", politica: "politica", policia: "policia", futebol: "futebol", giro: "giro" };
 
   function esc(s) {
     return String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");

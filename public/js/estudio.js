@@ -53,13 +53,17 @@
     if (token) validateToken(token).then(ok => ok ? showApp() : showLogin()); else showLogin();
   }
 
+  // 02/12/2026 — fallback de senha hardcoded removido (vazava em texto puro
+  // via "ver código-fonte"). O handler real de /api/auth/validate-token via
+  // POST estava quebrado desde sempre (api/manage.js só tratava essa action
+  // dentro do bloco GET) — corrigido no backend no mesmo commit, então a
+  // validação real agora funciona de verdade, sem precisar de fallback.
   async function validateToken(token) {
     try {
       const res = await fetch('/api/auth/validate-token', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token }) });
       const data = await res.json();
-      if (data.valid === true) return true;
-    } catch (err) { console.error(err); }
-    return token === 'ovc-admin-2026-secreto';
+      return data.valid === true;
+    } catch (err) { console.error(err); return false; }
   }
 
   function showApp() { qs('login').hidden = true; qs('app').hidden = false; render(); }

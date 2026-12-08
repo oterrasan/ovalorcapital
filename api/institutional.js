@@ -1,5 +1,5 @@
 const BASE = "https://www.ovalorcapital.com.br";
-const LOGO = `${BASE}/images/logo-ovc.png`;
+const LOGO = `${BASE}/assets/vc-logo.png`;
 const OG_DEFAULT = `${BASE}/assets/og-default.jpg`;
 const GOLD = "#d4af37";
 const NAVY = "#0f172a";
