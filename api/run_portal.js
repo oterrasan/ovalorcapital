@@ -1396,6 +1396,21 @@ async function autoMaterias(req, res, rec) {
       // classifique diferente por causa de viés econômico do texto (ex: transferência,
       // salário, patrocínio) — esportes é sempre esportes.
       if (cat === "esportes") content.categoria = "esportes";
+      // 08/12/2026 — Roberto, com dado real: "isso está acontecendo em
+      // praticamente TODAS as categorias, não era apenas em negócios".
+      // Confirmado: artigo de psicologia/sorteio tagueado "negocios",
+      // mercado financeiro tagueado "tecnologia", julgamento criminal
+      // tagueado "familia" — tudo vindo deste pipeline geral, sem nenhuma
+      // trava além da de esportes acima. Autorizado por Roberto, nesta
+      // conversa, acrescentar CATEGORIA_CONFIRMADA ao MASTER_PROMPT (ver
+      // comentário completo em core/ai_portal.js) — a própria IA, já com o
+      // corpo pronto, se autoverifica se a categoria escolhida é mesmo a
+      // do assunto real, não de uma palavra isolada ou menção de passagem.
+      if (content.relevante === false) {
+        debug.reprovado++;
+        if (debug.erros.length < 5) debug.erros.push(`categoria_nao_confirmada: ${content.categoria}`);
+        continue;
+      }
       const erros = validar(content);
       if (erros.length) { debug.reprovado++; if (debug.erros.length < 5) debug.erros.push(erros.join(", ")); continue; }
       if (pautaParecida(content.titulo, rec.titulos)) { debug.duplicado++; continue; }
