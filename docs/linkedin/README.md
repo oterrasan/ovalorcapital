@@ -4,6 +4,8 @@ O módulo fica em `/admin/linkedin/`. A rota usa uma chave própria e a página 
 
 ## Validação isolada
 
+Para abrir a tela no próprio computador, execute `node docs/linkedin/run-preview.mjs` e use o endereço e a chave exibidos pelo comando. Essa chave só vale para o servidor local. O servidor escuta em `127.0.0.1` e sempre desativa a publicação real.
+
 Execute `node docs/linkedin/prepare-preview.mjs` da raiz do repositório. O comando monta um diretório temporário com a tela, a API e a dependência do módulo. Para um deploy de prévia, use esse diretório em um projeto Vercel separado e configure apenas `OVC_LINKEDIN_ADMIN_KEY` com um segredo próprio de pelo menos 32 caracteres. O pacote vem sem agendamentos, workflows, vínculo de projeto ou dependências do Instagram. A prévia funciona sem banco e sem autorização do LinkedIn.
 
 Em 08/12/2026, o aplicativo mostrou **Review in progress** para Community Management API (Development). A autorização real e o envio dependem da aprovação.
