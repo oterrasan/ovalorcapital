@@ -4,7 +4,28 @@ const supabase = createClient("https://yntwvfcxjardzafdqanj.supabase.co", proces
 
 const hoje = () => new Date().toLocaleDateString("pt-BR", { day: "2-digit", month: "long", year: "numeric" });
 
-// PROMPT OFICIAL OVC — APROVADO PELO DONO EM 18/06/2026 — VERSÃO OVC V8.0 — NÃO ALTERAR SEM AUTORIZAÇÃO
+// PROMPT OFICIAL OVC — APROVADO PELO DONO EM 18/06/2026 — VERSÃO OVC V8.1 — NÃO ALTERAR SEM AUTORIZAÇÃO
+//
+// 08/12/2026 — ÚNICA MUDANÇA (V8.0 → V8.1), AUTORIZADA VERBALMENTE POR
+// ROBERTO NESTA CONVERSA: Roberto flagrou na home conteúdo publicado fora
+// de tema sob categoria errada (crítica de série sob "economia", já
+// corrigido no canal Economia/Mercado) e, ao perguntar se era mais amplo,
+// confirmou com dado real do banco: o pipeline GERAL (autoMaterias, este
+// MASTER_PROMPT) TAMBÉM tem casos reais — "A ciência do risco" (psicologia)
+// e resultado de loteria tagueados "negocios"; notícia de mercado
+// financeiro tagueada "tecnologia" por citar IA; julgamento do caso Henry
+// Borel (crime/justiça) e um texto sobre falsos cognatos em inglês
+// tagueados "familia". Causa: autoMaterias() (api/run_portal.js) sempre
+// confiou cegamente no CATEGORIA: que a IA devolve, sem nenhuma
+// autoverificação (só esportes tem trava manual hardcoded). Pergunta feita
+// a Roberto com as 2 opções reais (acrescentar 1 linha de autoverificação
+// aqui vs. uma chamada de IA separada, que dobraria o custo em toda
+// matéria do pipeline mais usado) — ele escolheu explicitamente mexer
+// aqui. ÚNICA mudança real: a linha nova "CATEGORIA_CONFIRMADA: sim/não"
+// logo depois de CATEGORIA no FORMATO DE SAÍDA (ver abaixo) — zero mudança
+// de voz, estilo, regra editorial, blindagem jurídica ou qualquer outro
+// comportamento do prompt. Rejeição de quem responde "não" fica em
+// autoMaterias(), nunca aqui.
 const MASTER_PROMPT = `Você é o redator-sênior do O Valor Capital. O OVC defende liberdade econômica, livre mercado e Estado mínimo. Sua apuração não tem lado: cobra PT e PL com o mesmo rigor. Fatos não têm ideologia. Esse é o único critério.
 
 **MISSÃO**
@@ -55,6 +76,7 @@ FOCO_KEYWORD: [1 keyword]
 SLUG: [url-com-hifens]
 META_DESCRICAO: [120–160 chars]
 CATEGORIA: [brasil-on|politica|economia|investimentos|negocios|tecnologia|internacional|saude|tributos|carreira|imoveis|seguros|industria|familia|esportes|cultura|religiao]
+CATEGORIA_CONFIRMADA: [sim/não — releia o CORPO que você acabou de escrever e confirme se CATEGORIA é de fato a área correta do ASSUNTO real da matéria, não de uma palavra isolada ou menção de passagem. Responda "não" quando o assunto pertence claramente a outra área — ex: um texto sobre psicologia/comportamento humano não é "negocios" só por citar risco financeiro de passagem; um resultado de loteria/sorteio não é "negocios"; uma notícia de mercado financeiro não vira "tecnologia" só por citar IA ou ação de empresa de tecnologia; um processo criminal/julgamento não é "familia" só por envolver uma família; um guia de idioma/comunicação corporativa não é "familia". Responda "sim" sempre que o assunto principal da matéria é mesmo da área escolhida.]
 SUBCATEGORIA: [ou em branco]
 CORPO:
 [HTML puro — <p> por parágrafo — nunca markdown]`;
@@ -605,6 +627,14 @@ function parse(raw) {
     else if (/^META DESCRI/i.test(trimmed))        metaDescricao = metaDescricao || trimmed.replace(/^META DESCRI[^:]*:/i, "").trim();
     else if (/^SUBTITULO:/i.test(trimmed))         { if (!metaDescricao) metaDescricao = trimmed.replace(/^SUBTITULO:/i, "").trim(); }
     else if (/^RELEVANTE:/i.test(trimmed))         relevanteRaw  = trimmed.replace(/^RELEVANTE:/i, "").trim().toLowerCase();
+    // 08/12/2026 — mesmo campo/sinal de RELEVANTE acima, só com outro nome
+    // porque o MASTER_PROMPT já usa CATEGORIA/SUBCATEGORIA como nomenclatura
+    // própria (ver comentário completo junto do MASTER_PROMPT). Autorizado
+    // por Roberto nesta conversa, depois de confirmar com dado real que o
+    // problema de categoria errada ("já não é de hoje... acontecendo em
+    // praticamente TODAS as categorias") também existe no pipeline geral,
+    // não só no canal Economia/Mercado.
+    else if (/^CATEGORIA_CONFIRMADA:/i.test(trimmed)) relevanteRaw = relevanteRaw || trimmed.replace(/^CATEGORIA_CONFIRMADA:/i, "").trim().toLowerCase();
     else if (/^CATEGORIA:/i.test(trimmed))         categoriaRaw  = trimmed.replace(/^CATEGORIA:/i, "").trim().split(/[\s→|]/)[0].toLowerCase();
     else if (/^SUBCATEGORIA:/i.test(trimmed))      subcategoriaRaw = trimmed.replace(/^SUBCATEGORIA:/i, "").trim();
     else if (/^AUDITORIA_OVC:/i.test(trimmed)) {
@@ -665,11 +695,13 @@ function parse(raw) {
     subcategoria: subcategoriaRaw || (SUBCATS_POR_CAT[categoriaRaw]?.[0] || "Geral"),
     subcategoria_slug: slugify(subcategoriaRaw || "geral"),
     auditoria_ovc: auditoriaOvc || "APROVADO",
-    // Campo opcional "RELEVANTE: sim/não" — só alguns kernels (ex: Economia/
-    // Mercado) pedem essa autoavaliação de tema pra IA. Quando o kernel não
-    // emite essa linha (maioria dos casos), relevante fica sempre true —
-    // zero efeito nos demais canais. Ver uso real em api/run_portal.js's
-    // autoEconomia().
+    // Campo opcional "RELEVANTE: sim/não" (Economia/Mercado) ou
+    // "CATEGORIA_CONFIRMADA: sim/não" (MASTER_PROMPT, autorizado por Roberto
+    // 08/12/2026) — só alguns kernels pedem essa autoavaliação de categoria/
+    // tema pra IA. Quando o kernel não emite nenhuma das duas linhas (ex:
+    // Brasil On, Jovem Pan Política, Internacional, Fofocas), relevante fica
+    // sempre true — zero efeito nesses canais. Ver uso real em
+    // api/run_portal.js's autoEconomia() e autoMaterias().
     relevante: relevanteRaw ? /^(sim|yes|true|s)\b/.test(relevanteRaw) : true,
     corpo
   };
