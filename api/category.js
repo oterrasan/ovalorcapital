@@ -557,11 +557,76 @@ function injectEditorialJsonLd($, name, url) {
   }).replaceAll("<", "\\u003c")).appendTo("head");
 }
 
+// 08/12/2026 — Roberto (navegação real de todas as categorias): cada uma
+// das 11 editorias/122 subseções tinha 3 problemas visíveis a QUALQUER
+// visitante real (confirmado com Playwright, não só leitura de código):
+// 1) a caixa "Leitura rápida" mostrava uma anotação de quem construiu o
+//    template ("Topo e rodapé iguais aos da Home...") em vez de conteúdo
+//    real — texto hardcoded no próprio arquivo estático (public/{cat}/
+//    index.html), nunca sobrescrito pelo servidor.
+// 2) "Principais notícias" só tinha texto puro, sem nenhuma imagem —
+//    diferente de toda a home, que é rica em fotos.
+// 3) "Mais da seção" aparecia com o título e NADA embaixo — [data-local-
+//    list] nunca era preenchida em lugar nenhum do código.
+// Os 3 fixes abaixo são aditivos e isolados neste arquivo (zero CSS
+// tocado, zero risco pro resto do site): usam só HTML com estilo inline,
+// reaproveitando o padrão já existente (.ovc-badge já define a cor por
+// categoria, igual o badge que já funciona no H1 da própria página) e os
+// mesmos dados já buscados (latestEditorial()/publishedSubsectionPosts()
+// — nenhuma chamada nova ao banco). O mecanismo de título/canonical/
+// JSON-LD/noindex de conteúdo vazio continua 100% intacto.
+function buildEditorialThumb(post) {
+  if (!post?.imagem) return "";
+  return `<img src="${esc(post.imagem)}" alt="" loading="lazy" style="width:88px;height:66px;object-fit:cover;border-radius:8px;flex-shrink:0;background:#e2e8f0;">`;
+}
+
+function buildEditorialListItem(post) {
+  const thumb = buildEditorialThumb(post);
+  const titulo = esc(post.titulo.replaceAll("**", ""));
+  return `<a href="${esc(post.url)}" style="display:flex;gap:14px;align-items:center;padding:12px 0;border-bottom:1px solid #e5e7eb;text-decoration:none;">${thumb}<span style="font-size:15px;font-weight:600;line-height:1.4;color:#1e293b;">${titulo}</span></a>`;
+}
+
 function injectEditorialLinks($, posts) {
-  for (const post of posts) {
-    const anchor = $("<a>").attr("href", post.url).text(post.titulo);
-    $("<div>").append(anchor).appendTo("[data-main-list]");
-  }
+  const html = posts.map(buildEditorialListItem).join("");
+  $("[data-main-list]").append(html);
+}
+
+// Card maior (foto + badge + título + resumo) pra dar destaque visual real
+// ao primeiro post da lista — igual ao padrão de hero já usado na home,
+// sem precisar de nenhuma classe CSS nova.
+function fillEditorialHero($, post, badgeLabel) {
+  if (!post) return;
+  const img = post.imagem
+    ? `<img src="${esc(post.imagem)}" alt="" loading="lazy" style="width:100%;height:280px;object-fit:cover;border-radius:12px;display:block;margin-bottom:16px;background:#e2e8f0;">`
+    : "";
+  const excerpt = post.comentario_fixado
+    ? `<p style="margin:10px 0 0;color:#64748b;font-size:15px;line-height:1.6;">${esc(post.comentario_fixado)}</p>`
+    : "";
+  const titulo = esc(post.titulo.replaceAll("**", ""));
+  const html = `<a href="${esc(post.url)}" style="display:block;text-decoration:none;">${img}<span class="ovc-badge" style="margin-bottom:10px;">${esc(badgeLabel)}</span><h2 style="margin:0;font-size:26px;font-weight:800;line-height:1.3;color:#0f172a;">${titulo}</h2>${excerpt}</a>`;
+  $("[data-hero-card]").html(html);
+}
+
+// "Mais da seção" vira navegação real pras outras subseções da mesma
+// editoria — sempre disponível (vem do mapa estático SUBSECTIONS, não
+// depende de haver post publicado), nunca mais fica vazia, e ainda ajuda
+// o Google a achar as subseções (link interno real).
+function buildSubsectionLinksHtml(section, excludeSub) {
+  const subs = SUBSECTIONS[section];
+  if (!subs) return "";
+  return Object.entries(subs)
+    .filter(([slug]) => slug !== excludeSub && slug !== "geral")
+    .map(([slug, label]) => `<a href="/${section}/${slug}/" style="display:flex;justify-content:space-between;align-items:center;padding:11px 0;border-bottom:1px solid #e5e7eb;text-decoration:none;color:#1e293b;font-size:14px;font-weight:600;"><span>${esc(label)}</span><span style="color:#94a3b8;">›</span></a>`)
+    .join("");
+}
+
+function fillEditorialLocalList($, section, excludeSub) {
+  const html = buildSubsectionLinksHtml(section, excludeSub);
+  if (html) $("[data-local-list]").html(html);
+}
+
+function fixEditorialSidebarText($, label) {
+  $(".ovc-weather p").text(`As notícias mais recentes de ${label}, atualizadas continuamente pela redação do OVC.`);
 }
 
 async function handleEditorial(req, res) {
@@ -596,14 +661,20 @@ async function handleEditorial(req, res) {
       `Cobertura de ${label} no O Valor Capital, dentro da editoria de ${parentLabel}, com notícias, análises e contexto editorial padronizado.`);
     $(".ovc-hero h1").text(label);
     $(".ovc-hero .ovc-badge, .ovc-weather .temp").text(parentLabel);
+    fixEditorialSidebarText($, label);
     injectEditorialJsonLd($, label, canonical);
 
     $(".ovc-hero > p").text(`Notícias e análises sobre ${label} na editoria de ${parentLabel}.`);
+    // "Mais da seção" sempre mostra as outras subseções da mesma editoria —
+    // não depende de ter post publicado, então nunca fica vazia, nem no
+    // caso de subseção sem matéria nenhuma (ramo else logo abaixo).
+    fillEditorialLocalList($, section, sub);
     res.setHeader("Content-Type", "text/html; charset=utf-8");
     try {
       const posts = await publishedSubsectionPosts(section, sub);
       if (posts.length) {
-        injectEditorialLinks($, posts);
+        fillEditorialHero($, posts[0], parentLabel);
+        injectEditorialLinks($, posts.slice(1));
       } else {
         const list = $("[data-main-list]").attr("data-subsection-empty", "true");
         $("<p>").text("Ainda não há matérias publicadas nesta subseção.").appendTo(list);
@@ -632,9 +703,17 @@ async function handleEditorial(req, res) {
     const desc = $('meta[name="description"]').attr("content") || "";
     $(".ovc-hero h1, .ovc-hero .ovc-badge, .ovc-weather .temp").text(label);
     $(".ovc-hero > p").text(desc);
+    fixEditorialSidebarText($, label);
     injectEditorialJsonLd($, label, canonical);
-    const posts = await latestEditorial(section, 8);
-    injectEditorialLinks($, posts);
+    // 9 em vez de 8: o primeiro vira o card de destaque (hero), os outros
+    // 8 continuam em "Principais notícias" — mesma quantidade de itens na
+    // lista de antes, sem duplicar a mesma matéria nos dois lugares.
+    const posts = await latestEditorial(section, 9);
+    if (posts.length) fillEditorialHero($, posts[0], label);
+    injectEditorialLinks($, posts.slice(1));
+    // "Mais da seção" = subseções reais da editoria — vem do mapa estático,
+    // então aparece mesmo se latestEditorial() não trouxer nenhum post.
+    fillEditorialLocalList($, section, null);
     complete = posts.length > 0;
   } else {
     const [politics, business, finance] = await Promise.all([
