@@ -582,7 +582,7 @@ function parse(raw) {
       .replace(/<CORPO\b[^>]*>([\s\S]*?)<\/CORPO[^>]*>/gi, (_, v) => `CORPO EM HTML:\n${v.trim()}`);
   }
   const lines = normalized.split("\n");
-  let titulo = "", metaTitle = "", focoKeyword = "", slug = "", metaDescricao = "", categoriaRaw = "", subcategoriaRaw = "", auditoriaOvc = "", corpo = "";
+  let titulo = "", metaTitle = "", focoKeyword = "", slug = "", metaDescricao = "", categoriaRaw = "", subcategoriaRaw = "", auditoriaOvc = "", corpo = "", relevanteRaw = "";
   let inCorpo = false, inAuditoria = false;
   const auditLines = [];
   for (const line of lines) {
@@ -604,6 +604,7 @@ function parse(raw) {
     else if (/^META_DESCRI/i.test(trimmed))        metaDescricao = trimmed.replace(/^META_DESCRI[^:]*:/i, "").trim();
     else if (/^META DESCRI/i.test(trimmed))        metaDescricao = metaDescricao || trimmed.replace(/^META DESCRI[^:]*:/i, "").trim();
     else if (/^SUBTITULO:/i.test(trimmed))         { if (!metaDescricao) metaDescricao = trimmed.replace(/^SUBTITULO:/i, "").trim(); }
+    else if (/^RELEVANTE:/i.test(trimmed))         relevanteRaw  = trimmed.replace(/^RELEVANTE:/i, "").trim().toLowerCase();
     else if (/^CATEGORIA:/i.test(trimmed))         categoriaRaw  = trimmed.replace(/^CATEGORIA:/i, "").trim().split(/[\s→|]/)[0].toLowerCase();
     else if (/^SUBCATEGORIA:/i.test(trimmed))      subcategoriaRaw = trimmed.replace(/^SUBCATEGORIA:/i, "").trim();
     else if (/^AUDITORIA_OVC:/i.test(trimmed)) {
@@ -664,6 +665,12 @@ function parse(raw) {
     subcategoria: subcategoriaRaw || (SUBCATS_POR_CAT[categoriaRaw]?.[0] || "Geral"),
     subcategoria_slug: slugify(subcategoriaRaw || "geral"),
     auditoria_ovc: auditoriaOvc || "APROVADO",
+    // Campo opcional "RELEVANTE: sim/não" — só alguns kernels (ex: Economia/
+    // Mercado) pedem essa autoavaliação de tema pra IA. Quando o kernel não
+    // emite essa linha (maioria dos casos), relevante fica sempre true —
+    // zero efeito nos demais canais. Ver uso real em api/run_portal.js's
+    // autoEconomia().
+    relevante: relevanteRaw ? /^(sim|yes|true|s)\b/.test(relevanteRaw) : true,
     corpo
   };
 }
@@ -1040,7 +1047,22 @@ export async function rewriteInternacional(text, title, context = '') {
   return result;
 }
 
-// ECONOMIA/MERCADO/FINANÇAS — 13/11/2026, Roberto Terrasan: "quero que
+// ECONOMIA/MERCADO/FINANÇAS — 08/12/2026: Roberto flagrou na própria home
+// uma crítica da minissérie "Blade Runner 2099" publicada sob a categoria
+// "economia" (card NEGÓCIOS). Confirmado no banco: publish_method
+// "economia_mercado", user_tags ["economia"], zero relação com o tema —
+// o feed de origem (Valor Econômico via pox.globo.com/rss/valor,
+// syndication do Grupo Globo) às vezes mistura cultura/entretenimento
+// junto com o conteúdo financeiro real. core/economia.js atribui
+// categoria FIXA por fonte RSS, nunca pelo conteúdo real do item — e
+// autoEconomia() (api/run_portal.js) não tinha nenhum filtro de
+// relevância de tema além do de conteúdo promocional. Adicionado o campo
+// RELEVANTE (sim/não) abaixo, parseado de forma genérica em parse() —
+// autoEconomia() rejeita (nunca publica) quando a própria IA, com o
+// texto-fonte completo em mãos, identifica que não é, de fato, matéria
+// de economia/mercado/finanças.
+//
+// 13/11/2026, Roberto Terrasan: "quero que
 // aumente os conteudos de economia, mercado, financas, etc", dentro do
 // redesenho geral de volume do OVC (max 50/dia, 85%+ política/economia/
 // finanças/negócios/empreendedorismo/indústria/internacional). Mesma
@@ -1065,6 +1087,7 @@ REGRAS INVIOLÁVEIS (mesmo padrão jurídico do OVC):
 - HTML puro no corpo — apenas tags <p> — nunca markdown, nunca ## ou **.
 
 FORMATO DE SAÍDA (sem texto antes ou depois, sem comentários):
+RELEVANTE: [sim/não — responda "não" se o texto-fonte NÃO FOR, de fato, sobre economia, mercado financeiro, bolsa de valores, câmbio, juros, inflação, negócios, empresas ou finanças pessoais — MESMO vindo de um veículo financeiro, já que esses sites às vezes publicam matéria de cultura, entretenimento, streaming, música, moda ou esporte sem nenhuma relação com negócio/mercado. Responda "sim" para qualquer assunto genuinamente econômico/financeiro, mesmo que também toque em tecnologia, política ou outro tema (ex: nomeação de ministro da Fazenda, regulação de IA no mercado financeiro). Responda "não" pra crítica de filme/série/show, lançamento de produto de moda, resultado esportivo, turismo, etc — mesmo que mencione valores em reais. Preencha os demais campos normalmente mesmo respondendo "não" — a reescrita continua sendo salva pelo sistema, a decisão de publicar ou não é de outra etapa.]
 TITULO: [direto, sem clickbait, até 100 caracteres]
 META_TITLE: [até 55 caracteres]
 SLUG: [url-com-hifens]

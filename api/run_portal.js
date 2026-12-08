@@ -2566,7 +2566,7 @@ async function autoEconomia(req, res, rec) {
   }
   let generated = 0;
   const geradosAgora = [];
-  const falhas = { pautaFonte: 0, scrapeErro: 0, textoCurto: 0, promo: 0, hashDup: 0, rewriteErro: 0, validacao: 0, pautaTitulo: 0, semImagem: 0 };
+  const falhas = { pautaFonte: 0, scrapeErro: 0, textoCurto: 0, promo: 0, hashDup: 0, rewriteErro: 0, validacao: 0, pautaTitulo: 0, semImagem: 0, foraDeTema: 0 };
   for (const item of items) {
     if (Date.now() - start > 50000 || generated >= count) break;
     if (pautaParecida(item.title || "", rec.sourceTitulos)) { falhas.pautaFonte++; continue; }
@@ -2587,6 +2587,18 @@ async function autoEconomia(req, res, rec) {
     if (dup) { falhas.hashDup++; continue; }
     try {
       const content = await rewriteEconomia(sourceText, item.title || a.title || "", rec.contexto);
+      // 08/12/2026 — ver comentário completo em ECONOMIA_KERNEL (core/
+      // ai_portal.js): o feed de Valor Econômico às vezes mistura
+      // cultura/entretenimento junto com economia real (ex: crítica de
+      // "Blade Runner 2099" publicada como matéria de economia). A IA já
+      // lê o texto-fonte inteiro e se autoavalia via RELEVANTE: sim/não —
+      // rejeitamos aqui, antes de forçar categoria/publicar, em vez de
+      // confiar cegamente na fonte RSS pra decidir o tema.
+      if (content.relevante === false) {
+        falhas.foraDeTema++;
+        await log("info", `[economia] SKIP fora de tema — ${item.source}: ${content.titulo?.slice(0, 60)}`);
+        continue;
+      }
       content.categoria = item.categoria === "financas" ? "financas" : "economia";
       content.subcategoria = content.categoria === "financas" ? "Finanças" : "Economia";
       const erros = validarBrasilOn(content);
