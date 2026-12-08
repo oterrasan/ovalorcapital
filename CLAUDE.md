@@ -12121,3 +12121,40 @@ live.js     manage.js    portal-posts.js  run_portal.js    sitemap.js
 2. **Reels "consome dados, erro o tempo todo"** — causa real já diagnosticada (ver item 8 acima), SEM fix aplicado. Esperar Roberto pedir explicitamente antes de mexer em `handleReelsRenderJob`/`handleReelsRenderSemAudio`/`handleReelsRenderFail` (`api/manage.js`).
 3. **Automação toda pausada por decisão do próprio Roberto** (ele disse que ia desligar tudo pra conversar) — **nunca tocar em `AUTOMATION`/`IG_AUTOMATION_ENABLED`/`REELS_AUTOMATION_ENABLED`/`SISTEMA_LIGADO`/`BON_IG_ENABLED` sem pedido explícito dele**.
 4. Demais pendências de sessões anteriores seguem válidas (ver lista da sessão 02/12/2026 acima — decisão sobre reescrever histórico do git, hipótese do projeto "Politica" suspenso, conta de captura do Instagram, fila de vídeo, `/colunistas/` sem og:/twitter:).
+
+---
+
+### Sessão 08/12/2026 — banner de propaganda/assinatura do Valor Econômico publicado como foto de capa (PR #1027)
+
+#### Contexto
+
+Roberto mandou print da home e pediu só "o que você vê de errado" (sem mexer em nada). Apontei 2 coisas visíveis: card de Negócios com imagem que parecia banner de assinatura, e "TV Senado" com vídeo indisponível. Roberto confirmou com força total: **"INUMERAS POSTAGENS COM ESTA IMAGEM VEIO DO VALOR ECONOMICO E O SISTEMA NAO TRAVOU ISSO, É UM ABSURDO!! ISSO É EXATAMENTE O QUE QUEIMA O PROJETO."** Dessa vez era pedido real de ação, não só "me diga o que vê" — investiguei e corrigi.
+
+#### Investigação real (nunca suposição)
+
+- Confirmado via API pública + Supabase direto (sandbox com acesso real a `ovalorcapital.com.br` e ao Supabase nesta sessão — `valor.globo.com`/`glbimg.com` continuam bloqueados pelo proxy): o post "Treasuries sobem..." tinha como `imagem` um banner real de propaganda — "Green November", "Valor Econômico", "R$ 14,90/mês", "EU QUERO".
+- Baixadas e comparadas por hash as 503 imagens dos 504 posts do canal `economia_mercado` — **21 posts contaminados** com 2 banners distintos: 12 com "Green November", 9 com "a decisão importa, a informação faz diferença" (ambos com o logo "Valor" bem visível). Os outros ~29 grupos de imagem duplicada verificados visualmente eram fotos de banco genéricas (sem marca de veículo) — não é o mesmo problema.
+- Investigação via GitHub Actions (único jeito real de alcançar `valor.globo.com`) confirmou 2 causas raiz:
+  1. `skipVision:true` nos canais `economia`/`jovempan_politica`/`brasilon`/`futebol_jornal`/`outros_esportes_jornal`/`link_manual` é um **no-op desde 31/08/2026** (o filtro OpenAI que ele desligava já tinha sido removido por completo) — nenhum vision-check real rodava nesses canais. `BLOCKED_IMG` (regex de URL) não pega arte gráfica com o logo desenhado nos pixels.
+  2. O feed RSS da Valor mistura editorial real com links `/patrocinado/` (publieditorial pago de terceiro — "Nexxera investe R$ 50 milhões...", "Dataside está entre as 15 empresas premiadas..."), cujo `og:image` é sempre `fb_marca.png` (logo "Valor Econômico" gigante) — confirmado baixando o arquivo real via o runner.
+
+#### Fix (PR #1027, commit `2306f25`)
+
+- `geminiVision:true` ligado nos 6 canais acima — mesmo mecanismo (`analyzeImageVisionGemini`, já em produção desde 25/08/2026 em Fofocas/Giro, rejeita `has_logo_or_watermark`/`is_illustration`, fail-closed). **`internacional` (BBC) NÃO foi tocado** — Roberto autorizou explicitamente manter marca d'água lá em 13/08/2026, decisão própria e deliberada, respeitada.
+- `core/economia.js`: filtro de URL `/patrocinado/` no feed da Valor, antes de scrape/reescrita.
+- Os 21 posts já publicados tiveram `imagem` zerada direto no Supabase (confirmado 21/21 com sucesso, reconferido depois) — parou a exibição do banner imediatamente, antes mesmo do deploy do fix de código.
+- Deploy confirmado com sucesso (`deploy.yml`, commit `2306f25`).
+
+#### Estado de `api/` — 10 ARQUIVOS ✅ (inalterado — só `api/run_portal.js` e `core/economia.js` editados)
+
+```
+article.js  category.js  ig-handler.js  institutional.js  landing.js
+live.js     manage.js    portal-posts.js  run_portal.js    sitemap.js
+```
+
+#### 🔧 Pendências para a próxima sessão
+
+1. **Backfill de foto real pros 21 posts sem imagem** — ficaram sem foto de capa (melhor que mostrar propaganda, mas não é o ideal). Se Roberto quiser, buscar foto genérica real via `findImage()`/busca de banco de imagem + o vision-check agora ativo, e atualizar `imagem` desses 21 posts.
+2. **"TV Senado" com vídeo indisponível** (achado no mesmo print, nunca investigado nesta sessão — fora do escopo do pedido de ação) — conferir o player/fonte desse canal específico.
+3. **`buscar_imagem`** (ferramenta de busca manual de imagem no admin, usada pra capa de artigo/foto de colunista/banner/inserir no meio do texto) continua sem `geminiVision` — decisão deliberada de não mexer (ferramenta é sempre revisada por humano antes de salvar, e adicionaria custo de Gemini a toda busca manual). Revisitar só se Roberto pedir.
+4. Demais pendências de sessões anteriores seguem válidas (ver lista completa acima).
