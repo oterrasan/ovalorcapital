@@ -1,5 +1,4 @@
 import { timingSafeEqual } from 'node:crypto';
-import { createClient } from '@supabase/supabase-js';
 import { buildArticlePost } from '../core/linkedin_article.js';
 
 const ORGANIZATION_ID = '145569953';
@@ -10,6 +9,14 @@ function authorized(header, secret) {
   const supplied = Buffer.from(header);
   const expected = Buffer.from('Bearer ' + secret);
   return supplied.length === expected.length && timingSafeEqual(supplied, expected);
+}
+
+function publishingEnabled(env) {
+  return env.VERCEL_ENV !== 'production' &&
+    env.OVC_LINKEDIN_ISOLATED === 'true' &&
+    env.OVC_LINKEDIN_LIVE === 'true' &&
+    Boolean(env.OVC_LINKEDIN_ACCESS_TOKEN && env.OVC_LINKEDIN_DB_URL && env.OVC_LINKEDIN_DB_KEY) &&
+    /^\d{6}$/.test(env.OVC_LINKEDIN_API_VERSION ?? '');
 }
 
 export default async function handler(req, res) {
@@ -27,14 +34,13 @@ export default async function handler(req, res) {
     return res.status(400).json({ error: error.message });
   }
 
-  if (req.body?.action === 'preview') return res.json({ preview: draft.post });
+  if (req.body?.action === 'preview') return res.json({ preview: draft.post, publishingEnabled: publishingEnabled(env) });
   if (req.body?.action !== 'publish') return res.status(400).json({ error: 'Ação inválida.' });
-  if (env.OVC_LINKEDIN_LIVE !== 'true' || !env.OVC_LINKEDIN_ACCESS_TOKEN ||
-      !/^\d{6}$/.test(env.OVC_LINKEDIN_API_VERSION ?? '') ||
-      !env.OVC_LINKEDIN_DB_URL || !env.OVC_LINKEDIN_DB_KEY) {
+  if (!publishingEnabled(env)) {
     return res.status(503).json({ error: 'Envio ao LinkedIn ainda desativado.' });
   }
 
+  const { createClient } = await import('@supabase/supabase-js');
   const db = createClient(env.OVC_LINKEDIN_DB_URL, env.OVC_LINKEDIN_DB_KEY, {
     auth: { persistSession: false, autoRefreshToken: false }
   });

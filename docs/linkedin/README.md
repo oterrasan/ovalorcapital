@@ -4,14 +4,15 @@ O módulo fica em `/admin/linkedin/`. A rota usa uma chave própria e a página 
 
 ## Validação isolada
 
-Configure `OVC_LINKEDIN_ADMIN_KEY` com um segredo aleatório de ao menos 32 caracteres no ambiente separado. O modo de prévia monta o conteúdo localmente. Preserve a desativação de publicação durante a validação e use um ambiente sem os agendamentos da produção.
+Execute `node docs/linkedin/prepare-preview.mjs` da raiz do repositório. O comando monta um diretório temporário com a tela, a API e a dependência do módulo. Para um deploy de prévia, use esse diretório em um projeto Vercel separado e configure apenas `OVC_LINKEDIN_ADMIN_KEY` com um segredo próprio de pelo menos 32 caracteres. O pacote vem sem agendamentos, workflows, vínculo de projeto ou dependências do Instagram. A prévia funciona sem banco e sem autorização do LinkedIn.
+
+Em 08/12/2026, o aplicativo mostrou **Review in progress** para Community Management API (Development). A autorização real e o envio dependem da aprovação.
 
 ## Ativação
 
-- Registre o aplicativo no LinkedIn Developers, verifique o vínculo com a página O Valor Capital e solicite acesso à Community Management API.
 - Após a aprovação do LinkedIn, obtenha por OAuth um token autorizado por um administrador da página com `w_organization_social`. Configure `OVC_LINKEDIN_ACCESS_TOKEN` somente no servidor. A renovação de token fica fora desta versão.
 - Defina `OVC_LINKEDIN_API_VERSION` com uma versão ativa no padrão AAAAMM. A versão fica configurável por causa do ciclo de migração do LinkedIn.
 - Aplique `publications.sql` apenas no banco do ambiente isolado. Configure `OVC_LINKEDIN_DB_URL` e `OVC_LINKEDIN_DB_KEY` com as credenciais de servidor desse banco.
-- Para permitir envios, configure `OVC_LINKEDIN_LIVE=true` após validar as etapas anteriores e obter acesso adequado para produção.
+- O código bloqueia envios quando `VERCEL_ENV=production`. Para um teste real autorizado em prévia, use `OVC_LINKEDIN_ISOLATED=true` e `OVC_LINKEDIN_LIVE=true` exclusivamente no projeto isolado. Mantenha o envio desativado enquanto a exigência de credenciais sem vencimento estiver em vigor. A API oficial usa credenciais com prazo de validade.
 
 O registro usa a organização e o endereço canônico da matéria como chave única. Resultados incertos e rejeições continuam registrados. Antes de liberar nova tentativa, confirme a ausência do post e analise a causa no registro do ambiente isolado.
