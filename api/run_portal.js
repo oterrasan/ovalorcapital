@@ -1269,8 +1269,12 @@ async function handleLinkManual(req, res, body) {
   const metaTitle = stripTitle(content.meta_title || content.titulo);
   const hash = crypto.createHash("md5").update(link + "_link_manual_" + Date.now()).digest("hex");
   const imagemFonte = a.image || String(body.imagem_url || "").trim();
+  // 08/12/2026 — mesmo fix de autoEconomia(): skipVision:true era no-op.
+  // Reescrita por Link também usa allowCompetitorImage:true (ver scrape()
+  // acima) e salva como pendente, mas o preview no admin já expõe a imagem
+  // antes de Roberto revisar — geminiVision:true evita a surpresa.
   const img = /^https?:\/\//i.test(imagemFonte)
-    ? await processAndSaveImage(imagemFonte, hash.slice(0, 12), Date.now(), { watermarkLabel: "", skipVision: true })
+    ? await processAndSaveImage(imagemFonte, hash.slice(0, 12), Date.now(), { watermarkLabel: "", geminiVision: true })
     : null;
 
   const { data, error } = await supabase.from("posts").insert({
@@ -1581,7 +1585,10 @@ async function autoFutebolCurtinhas(req, res, rec) {
       // canais) — mais rápido e muito mais confiável. Sem imagem própria,
       // não publica (nunca reintroduz a busca genérica lenta).
       if (!a.image) { _f("semImagem"); continue; }
-      const img = await processAndSaveImage(a.image, hash.slice(0, 12), start);
+      // 08/12/2026 — mesmo fix de autoEconomia(): canal usa allowCompetitorImage:true
+      // (GE Globo, ver scrape() acima), sem nenhum vision-check — mesmo risco
+      // estrutural de banner/ad do veículo. geminiVision:true adicionado.
+      const img = await processAndSaveImage(a.image, hash.slice(0, 12), start, { geminiVision: true });
       if (!img) { _f("imgProcessoFalhou"); continue; }
       await salvarEsportesRadar(content, hash, img, "Futebol");
       await log("info", `[futebol-jornal] ${content.titulo?.slice(0,50)} | img:${!!img}`);
@@ -1740,7 +1747,9 @@ async function autoOutrosEsportesCurtinhas(req, res, rec) {
       // matéria (a.image, já raspada pelo scrape() acima). Sem imagem própria,
       // não publica — mesma regra do Bacci/Jovem Pan/Internacional.
       if (!a.image) { registrarFalha("semImagemFonte"); continue; }
-      const img = await processAndSaveImage(a.image, hash.slice(0, 12), start);
+      // 08/12/2026 — mesmo fix de autoFutebolCurtinhas(): geminiVision:true
+      // por consistência/defesa em profundidade.
+      const img = await processAndSaveImage(a.image, hash.slice(0, 12), start, { geminiVision: true });
       if (!img) { registrarFalha("imagemFalhouProcessar"); continue; }
       await salvarEsportesRadar(content, hash, img, sport.label);
       await log("info", `[outros-esportes-jornal] ${sport.label}: ${content.titulo?.slice(0,50)}`);
@@ -2294,8 +2303,13 @@ async function autoBrasilOn(req, res, rec) {
       if (erros.length) continue;
       if (pautaParecida(content.titulo, rec.titulos.concat(geradosAgora))) continue;
       const sourceImage = a.image || "";
+      // 08/12/2026 — mesmo fix de autoEconomia()/autoJovempanPolitica():
+      // skipVision:true era no-op, sem autorização de Roberto pra manter
+      // marca visível. Trocado por geminiVision:true por consistência —
+      // mesma regra geral ("não pode ter NADA que mostre vier de outro
+      // veículo") vale pro Bacci também, mesmo sem allowCompetitorImage.
       const img = sourceImage
-        ? await processAndSaveImage(sourceImage, hash.slice(0, 12), start, { watermarkLabel: "", skipVision: true })
+        ? await processAndSaveImage(sourceImage, hash.slice(0, 12), start, { watermarkLabel: "", geminiVision: true })
         : null;
       // NUNCA publicar Brasil ON sem imagem — Roberto, 11/08/2026: "e est é a
       // imagem que iremos usar. da pripria materia, sempre." A extração de
@@ -2420,8 +2434,13 @@ async function autoJovempanPolitica(req, res, rec) {
       if (erros.length) { falhas.validacao++; continue; }
       if (pautaParecida(content.titulo, rec.titulos.concat(geradosAgora))) { falhas.pautaTitulo++; continue; }
       const sourceImage = a.image || "";
+      // 08/12/2026 — mesmo fix de autoEconomia(): skipVision:true era no-op
+      // (sem nenhuma autorização explícita de Roberto pra manter marca
+      // visível, diferente de autoInternacional() com BBC). Mesmo risco
+      // estrutural de banner/ad do veículo em allowCompetitorImage:true —
+      // trocado por geminiVision:true.
       const img = sourceImage
-        ? await processAndSaveImage(sourceImage, hash.slice(0, 12), start, { watermarkLabel: "", skipVision: true })
+        ? await processAndSaveImage(sourceImage, hash.slice(0, 12), start, { watermarkLabel: "", geminiVision: true })
         : null;
       if (!img) {
         falhas.semImagem++;
@@ -2620,8 +2639,23 @@ async function autoEconomia(req, res, rec) {
       if (erros.length) { falhas.validacao++; continue; }
       if (pautaParecida(content.titulo, rec.titulos.concat(geradosAgora))) { falhas.pautaTitulo++; continue; }
       const sourceImage = a.image || "";
+      // 08/12/2026 — BUG REAL CONFIRMADO por Roberto, com print real: posts
+      // deste canal saíram com banner de ASSINATURA do próprio Valor
+      // Econômico ("Green November", "R$ 14,90/mês", "EU QUERO") como foto
+      // de capa — a Valor serve esse og:image em artigos paywalled (e um
+      // fb_marca.png igualmente auto-promocional em todo link /patrocinado/
+      // — ver filtro de URL em core/economia.js). skipVision:true aqui era
+      // um no-op herdado (ver nota em core/image_processor.js) — NENHUM
+      // vision-check rodava, e o bloqueio por regex de URL
+      // (BLOCKED_IMG/core/scraper.js) não pega uma arte gráfica com o
+      // logo "Valor" desenhado nos próprios pixels. Trocado por
+      // geminiVision:true — mesmo mecanismo já em produção desde 25/08/2026
+      // em Fofocas/Giro (rejeita has_logo_or_watermark/is_illustration via
+      // Gemini Vision, fail-closed). 12 posts com o banner "Green November"
+      // e 9 com "a decisão importa" já publicados foram removidos/corrigidos
+      // separadamente (ver CLAUDE.md).
       const img = sourceImage
-        ? await processAndSaveImage(sourceImage, hash.slice(0, 12), start, { watermarkLabel: "", skipVision: true })
+        ? await processAndSaveImage(sourceImage, hash.slice(0, 12), start, { watermarkLabel: "", geminiVision: true })
         : null;
       if (!img) {
         falhas.semImagem++;

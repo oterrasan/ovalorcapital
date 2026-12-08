@@ -51,6 +51,21 @@ export const FONTES_ECONOMIA = [
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
 const parser = new RSSParser({ timeout: 8000, headers: { "User-Agent": UA } });
 
+// 08/12/2026 — BUG REAL CONFIRMADO por Roberto (print real + investigação
+// via GitHub Actions contra o feed real): o RSS da Valor Econômico
+// (pox.globo.com/rss/valor) mistura, sem distinção nenhuma, matéria
+// editorial real com conteúdo PAGO/PATROCINADO (URLs como
+// valor.globo.com/patrocinado/dino/..., /patrocinado/pressworks/...,
+// /patrocinado/pulse-brand/...) — publieditorial de terceiro ("Nexxera
+// investe R$ 50 milhões...", "Dataside está entre as 15 empresas
+// premiadas..."), nunca jornalismo real da Valor. O filtro de texto
+// pareceConteudoPromocional() não pega esses casos (o texto do próprio
+// publieditorial não usa linguagem de propaganda óbvia — lê como notícia
+// normal). Filtrado aqui, por padrão de URL, ANTES de scrape/reescrita —
+// nunca deixar passar pra reescrita de IA, pouco importa o que a imagem
+// resultante seria.
+const PATROCINADO_RE = /\/patrocinado\//i;
+
 async function buscarFeed(fonte) {
   try {
     const feed = await parser.parseURL(fonte.feed);
@@ -63,7 +78,7 @@ async function buscarFeed(fonte) {
         description: item.contentSnippet || item.content || "",
         pubDate: item.pubDate || item.isoDate || new Date().toISOString()
       }))
-      .filter(i => i.link);
+      .filter(i => i.link && !PATROCINADO_RE.test(i.link));
   } catch (_) {
     return [];
   }
