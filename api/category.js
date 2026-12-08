@@ -692,40 +692,53 @@ async function handleEditorial(req, res) {
   }
 
   const template = await readFile(join(process.cwd(), "public", section, "index.html"), "utf8");
+
+  if (section) {
+    // 08/12/2026 — Roberto, com razão total ("está tudo, absolutamente
+    // TUDO errado... NADA A VER"): até aqui, toda categoria RAIZ (Política,
+    // Economia, Esportes etc.) tinha o <body> inteiro substituído por um
+    // esqueleto genérico (hero + lista + "mais da seção") — jogando fora a
+    // página real e rica que o portal sempre teve: internal-page-v2.js's
+    // .cat-corpo (rail esquerdo com subseções/tags reais, grade de cards,
+    // lista compacta com paginação, rail direito com "Últimas em X" /
+    // "Mais Lidas" / "OVC TV ao Vivo"). Confirmado comparando lado a lado
+    // com o template estático original sem o data-editorial-ssr que
+    // bloqueava esse script (`if(document.body.dataset.editorialSsr===
+    // '1')return;` em internal-page-v2.js).
+    //
+    // Confirmado também: o template estático JÁ TEM, por padrão, título/
+    // meta description/canonical/JSON-LD corretos e únicos por categoria
+    // (ex.: "Política | O Valor Capital", canonical self-referencing,
+    // CollectionPage) — nunca houve nada a corrigir no <head> pra
+    // categoria raiz. Fix: servir o arquivo estático SEM NENHUMA
+    // modificação — exatamente como seria servido como arquivo estático
+    // puro, sem esta rota em vercel.json existir. internal-page-v2.js
+    // roda normal no navegador e monta a página de verdade, como sempre
+    // fez. Isso também restaura o Cache-Control real (no-cache/no-store,
+    // já definido em vercel.json pra estas rotas), que o código antigo
+    // sobrescrevia com cache público de 2 minutos.
+    //
+    // Subseções (bloco acima, com `sub`) continuam com o SSR editorial —
+    // são URLs novas, sem nenhuma versão rica anterior pra restaurar.
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    return res.status(200).send(template);
+  }
+
+  // Home (sem section nem sub) — mantém exatamente como já estava.
   const $ = load(template);
   $("body").attr("data-editorial-ssr", "1");
-  const canonical = BASE + (section ? "/" + section + "/" : "/");
+  const canonical = BASE + "/";
   $('link[rel="canonical"]').remove();
   $("<link>").attr({ rel: "canonical", href: canonical }).appendTo("head");
-  let complete = false;
-  if (section) {
-    const label = $("title").text().split("|")[0].trim();
-    const desc = $('meta[name="description"]').attr("content") || "";
-    $(".ovc-hero h1, .ovc-hero .ovc-badge, .ovc-weather .temp").text(label);
-    $(".ovc-hero > p").text(desc);
-    fixEditorialSidebarText($, label);
-    injectEditorialJsonLd($, label, canonical);
-    // 9 em vez de 8: o primeiro vira o card de destaque (hero), os outros
-    // 8 continuam em "Principais notícias" — mesma quantidade de itens na
-    // lista de antes, sem duplicar a mesma matéria nos dois lugares.
-    const posts = await latestEditorial(section, 9);
-    if (posts.length) fillEditorialHero($, posts[0], label);
-    injectEditorialLinks($, posts.slice(1));
-    // "Mais da seção" = subseções reais da editoria — vem do mapa estático,
-    // então aparece mesmo se latestEditorial() não trouxer nenhum post.
-    fillEditorialLocalList($, section, null);
-    complete = posts.length > 0;
-  } else {
-    const [politics, business, finance] = await Promise.all([
-      latestEditorial("politica", 8), latestEditorial("negocios", 8), latestEditorial("financas", 50)
-    ]);
-    fillEditorialCard($, "hero", politics[0]);
-    fillEditorialCard($, "feature", business[0]);
-    const featuredFinance = finance.find(post => FINANCE_TOPICS.has(post.subcategoria));
-    if (featuredFinance) fillEditorialCard($, "lions", featuredFinance);
-    else $("#card-lions-titulo").text("Finanças e investimentos");
-    complete = Boolean(politics.length && business.length);
-  }
+  const [politics, business, finance] = await Promise.all([
+    latestEditorial("politica", 8), latestEditorial("negocios", 8), latestEditorial("financas", 50)
+  ]);
+  fillEditorialCard($, "hero", politics[0]);
+  fillEditorialCard($, "feature", business[0]);
+  const featuredFinance = finance.find(post => FINANCE_TOPICS.has(post.subcategoria));
+  if (featuredFinance) fillEditorialCard($, "lions", featuredFinance);
+  else $("#card-lions-titulo").text("Finanças e investimentos");
+  const complete = Boolean(politics.length && business.length);
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.setHeader("Cache-Control", complete ? "public, s-maxage=120, stale-while-revalidate=600, stale-if-error=3600" : "no-store");
   if (!complete) res.setHeader("Retry-After", "60");
