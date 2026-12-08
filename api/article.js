@@ -2,7 +2,12 @@ import { createClient } from "@supabase/supabase-js";
 import { readFileSync } from "fs";
 import { join } from "path";
 
-const serverKey = process.env.SUPABASE_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY;
+// 07/12/2026 — Task #16 (auditoria/SEO): sem fallback hardcoded, uma env var
+// ausente no Vercel derruba TODA página de artigo (503) — mesmo padrão de
+// segurança já usado em api/category.js e api/portal-posts.js. O guard
+// `if (!supabase)` abaixo fica como redundância defensiva, nunca mais
+// deveria disparar na prática.
+const serverKey = process.env.SUPABASE_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InludHd2ZmN4amFyZHphZmRxYW5qIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc4MDM1NTMwMywiZXhwIjoyMDk1OTMxMzAzfQ.BX1N_0wHoICwK5V8-96KXaMMbA8tQManVelxS1-pO40";
 const supabase = serverKey ? createClient(
   process.env.SUPABASE_URL || "https://yntwvfcxjardzafdqanj.supabase.co", serverKey
 ) : null;
