@@ -12009,3 +12009,115 @@ live.js     manage.js    portal-posts.js  run_portal.js    sitemap.js
 1. **Decisão de Roberto pendente**: reescrever o histórico do git pra remover as 8 chaves Gemini antigas vazadas (acham-25/27 de maio) — invasivo, só com autorização explícita; não é urgente (já estão mortas).
 2. **Hipótese não confirmada**: será que o projeto "Politica" (suspenso) tem relação com o vazamento histórico? Não verificável sem acesso ao Google Cloud Console de Roberto — registrado só como hipótese, não fato.
 3. Demais pendências de sessões anteriores seguem válidas (conta de captura do Instagram, fila de vídeo, `/colunistas/` sem og:/twitter:, confirmação do recorte manual de Reels com vídeo real).
+
+---
+
+### Sessão 06-08/12/2026 — auditoria completa (Tasks #8-#15) + crise real de SEO (Task #16) + 2 rodadas de regressão/correção no layout editorial + conteúdo fora de tema em 2 canais + investigação (sem fix) do gerador de Reels
+
+> Resumo pedido por Roberto ao fechar a sessão: *"ATUALIZA TUDO O QUE FOI FEITO NOS ULTIMOS 3 DIAS NOMD E ENCERRE ESTA SESCAO, VOU ABRIR NOVA CONVERSA."* Cobre PR #1010 até o fim desta conversa. Mandato que governou toda a sessão (Roberto, verbatim, crítico): *"voce DEVE e PRECISA corrigir tudo isso. MAS SEM PREJUDICAR AINDA MAIS O SEO E A INDEXACAO QUE JA ESTA UM LIXO O LAYOUT DO OVC, AS PAGINAS, CARDS, CONTEUDOS E SEO, E INDEXACAO, DEVEM SER UMA ROCHA, SOLIDA, NUNCA DEVEM OU PODEM QUEBRAR!!!!!!!!!!!"*
+
+#### 1) PR #1010/#1011 — 2 novas actions de admin, sem tocar status/approved
+
+`editar_conteudo` (api/manage.js) — edita conteúdo de post PENDENTE de colunista sem publicar (diferente de `editar_aprovar`, que sempre força `status=publicado`). `get_post` — busca conteúdo completo de um post sem depender de sessão/token de colunista, pra correção em lote. Usadas na mesma sessão pra aplicar o padrão oficial de assinatura de coluna nos 6 posts pendentes da Taísa.
+
+#### 2) PR #1013 — remove colab automática do `@oterrasan` (feed e Reels)
+
+Pedido de Roberto: produzir conteúdo sem colab por enquanto, tanto OVC quanto Brasil On. `core/instagram.js`: removido `"oterrasan"` de `REEL_COLLABORATORS`; `collaboratorForSubject()` desativada (`return null`, lógica original comentada pra reativar se pedido). `brasilon/core/instagram.js`: removido `"oterrasan"` de `DEFAULT_COLLABORATORS`. **Colab de colunistas (`collaboratorForColunista`) ficou intocada** — única exceção explícita de Roberto.
+
+#### 3) Auditoria completa (Tasks #8-#15) — 8 achados reais, todos corrigidos e deployados
+
+**🔴🔴🔴 Task #8 — a mais grave: service_role JWT real exposta em 4 lugares, sem autenticação:**
+- `GET /api/manage?action=vendor_js&name=supabase` — rota pública (serve a lib Supabase antes do login) devolvia, anexado, um shim que setava `window.SUPABASE_ANON_KEY` com a JWT **real de produção** e fazia monkey-patch de `createClient` pra injetá-la em qualquer client. Único consumidor: `public/ovc-engine/app.js`, ferramenta legada e morta (a própria `index.html` dela já tinha sido substituída por um aviso "substituída, abrir admin principal"), com a credencial do **banco antigo** hardcoded. Fix: removido o shim + deletado `app.js`.
+- `public/admin/index.html` (2 cópias — módulo-escopo e dentro de `Galeria()`) e `public/admin/colunista/index.html` (upload de imagem) — JWT hardcoded, legível por "ver código-fonte", sem precisar logar. Fix: `sb`/`SB_KEY` passam a `let` de módulo, só preenchidos por `ensureSbClient(token)` depois de login real, buscando a chave via nova action autenticada (`get_admin_key`/`get_colunista_upload_key`). Confirmado com grep: zero ocorrência da JWT literal em qualquer arquivo de `public/` depois do fix.
+
+**🔴 Task #9 — `/admin/crm/` ("Valor Command CRM") expunha 500 empresas + contatos reais, sem login nenhum.** Confirmado decodificando o próprio arquivo (base64+gzip, dado real, não placeholder). Fix: arquivo saiu de `public/` pra `data/` (fora do servidor estático), nova action autenticada (`get_crm_sample_data`), gate de login reaproveitando a mesma senha/sessão do admin principal, `merlin-loader.js` para de carregar sozinho no load da página.
+
+**Task #10** — `internal-page.js` (57 páginas live) com taxonomia extinta (sem `brasil-on`/`giro`, categorias ativas de alto volume) + link `?id=` desnecessário + `p.resumo`/`p.corpo` que nunca existiram na resposta real da API.
+
+**Task #11/#12 (Brasil On)** — categoria `giro` sem cor/label nos 2 mapas client-side (`blocks.js`, `article.js`); widget de eleição travado em "Dia de votação!" meses depois do pleito ter acabado (datas hardcoded, `Math.max` nunca zera corretamente pro passado) — fix: esconde a contagem quando o ciclo encerrou.
+
+**Task #13** — `newsletter-bar.js` (~50 páginas) bloqueava seleção de texto/Ctrl+P/Ctrl+S/clique-direito sitewide, zero proteção real (crawler/view-source ignoram JS), só fricção pro leitor humano — removido.
+
+**Task #14** — `ovc-radar-widget.js` (`/radar-da-bola/`) caía na listagem genérica da categoria quando faltava `p.url`, em vez do artigo real — alinhado com os widgets irmãos.
+
+**Task #15** — `/api/inteligencia` **nunca teve handler** desde que a Suite OVC Inteligência foi criada — toda chamada (24 ferramentas + assistente de chat) sempre caiu no fallback genérico. Causa real maior que o achado literal da auditoria (`askAi()` com tool hardcoded). Fix: handler real novo, kernel próprio (fora do MASTER_PROMPT).
+
+#### 🔴🔴🔴 4) Task #16 (PRIORIDADE MÁXIMA) — queda real de SEO: canonical/meta/OG/JSON-LD ausentes na home e nas 13 páginas-raiz de categoria
+
+Causa raiz confirmada em `vercel.json`: `{"handle":"filesystem"}` vem ANTES das rotas dinâmicas de categoria — a Vercel serve o arquivo estático direto, nunca alcança `api/category.js` pras rotas-raiz (home nunca teve rota dinâmica, decisão intencional de 04/06/2026 pra não repetir regressão de PageSpeed). Resultado real: sem canonical, sem meta description real, sem OG/Twitter, sem JSON-LD — exatamente o que o diagnóstico externo de SEO apontou.
+
+Fix, **sem mudar nenhuma rota** (zero risco de repetir a regressão de PageSpeed): as mesmas tags que `api/category.js` já gera dinamicamente foram hardcoded direto no `<head>` estático de cada `index.html` (fonte: o próprio `CAT_SEO` do arquivo) — canonical, OG completo, Twitter card, JSON-LD CollectionPage; home ganhou title/description próprios + JSON-LD NewsMediaOrganization/WebSite.
+
+**Achado lateral, mesmo commit:** `OG_DEFAULT`/`LOGO` apontavam pra 2 arquivos 404 (`public/images/...`, nunca existiram — os reais vivem em `public/assets/`) em 8 arquivos `api/*.js`, incluindo o `publisher.logo` do JSON-LD de **todo artigo** — imagem de publisher quebrada é sinal negativo real pra rich results/Google News. Corrigido.
+
+**Segundo fix do mesmo Task:** `findArticle()` casava artigo só pelo `id8` — cat/slug da URL nunca eram comparados contra os valores ATUAIS do post. Se categoria/título mudam depois de publicado, a URL antiga respondia 200 pra sempre com canonical apontando pra outra URL — duas URLs indexáveis pro mesmo conteúdo. Fix: 301 pro canonical real quando cat/slug pedidos não batem.
+
+#### 🔴 5) PR #1015/#1016 — SSR real da home/editorias + 122 subseções + fix de env var crítico
+
+Trabalho mais longo e com mais idas e voltas da sessão, feito em colaboração com um agente "Work" de Roberto (achados reais encontrados por ele, confirmados e corrigidos por mim):
+
+- 61 das 122 subseções reais do menu nunca tiveram rota própria em `vercel.json` — caíam no catch-all de artigo, HTTP 400 "invalid slug". `api/editorial.js` (PR #903, rascunho anterior) nunca tinha rota — fundido dentro de `api/category.js` e deletado (um 11º arquivo em `api/` violaria a Regra Zero-A).
+- Tabela `SUBSECTIONS` inicial cobria só 61 de 122 subseções reais (fonte errada, tabela interna desatualizada) — reconstruída extraindo os hrefs reais do `<header>` da home em produção.
+- **Bug real descoberto pelo Work, confirmado por leitura de código**: os templates estáticos já carregavam `internal-page-v2.js` com `data-category`/`data-section` hardcoded (fluxo antigo `?cat=`) — o script reescrevia `main.innerHTML` inteiro no `DOMContentLoaded`, apagando o H1 real do SSR novo e trocando a listagem filtrada pelo feed genérico. Fix: `<body data-editorial-ssr="1">` nos 3 ramos novos + early-return no script nesse atributo (único ponto que escreve em `main.innerHTML`).
+- **Bug real de classificação**: Brasil On, Jovem Pan Política, Internacional e Economia/Mercado/Finanças sempre hardcodavam `subcategoria_slug` igual à própria categoria-mãe — 0 de 40 posts recentes batiam com qualquer subseção real, fallback de lista geral disparava 100% das vezes. Fix: `classificarSubsecaoReal()` em `api/run_portal.js` (cópia da mesma taxonomia de `api/category.js`, casando por palavra-chave contra o título já reescrito primeiro, corpo como segundo recurso, `"geral"` como último).
+- **Fix crítico de infraestrutura**: `category.js`/`portal-posts.js` tinham trocado pra `process.env.SUPABASE_SERVICE_ROLE_KEY||SUPABASE_KEY` sem fallback de segurança — se nenhuma env var estivesse configurada na Vercel, `createClient()` quebraria no load do módulo, derrubando **toda a home e toda categoria**. Restaurado o mesmo fallback hardcoded já usado em todo o resto do projeto.
+- `60d79ad0`: mesma classe de risco crítico encontrada e corrigida em `api/article.js` (a página mais visitada do portal) — sem fallback, uma env var ausente faria ela devolver 503 sempre. Também: `relatedLinks()` injeta até 5 links reais de "Leia também" no HTML inicial.
+
+#### 🔴 6) PR #1017 → PR #1018 — placeholder/hero vazio corrigido, depois REGRESSÃO no layout rico, depois corrigido de novo
+
+**PR #1017**: Roberto confirmou por print 3 problemas em todas as 11 editorias + 122 subseções: caixa "Leitura rápida" mostrando anotação interna de template ("Topo e rodapé iguais aos da Home...") em vez de conteúdo real; "Principais notícias" só com texto, zero imagem; "Mais da seção" com título e nada embaixo. Corrigidos de forma aditiva, sem tocar CSS nem criar arquivo novo.
+
+**🔴🔴🔴 PR #1018 — regressão real introduzida pelo próprio #1017/#1015, rejeitada com força total por Roberto**: *"está tudo, absolutamente TUDO errado. o layout das paginas internas das categorias nao tinham NADA A VER COM ISSO QUE VOCE ME APRESENTOU!!!!!"* Causa raiz real: toda categoria RAIZ tinha o `<body>` inteiro substituído por um esqueleto SSR genérico, bloqueado via `data-editorial-ssr="1"` — o layout RICO que `internal-page-v2.js` já constrói no cliente (hero com foto real, grade de 2 colunas, lista compacta, rail esquerdo com subseções reais, rail direito com "Últimas em X"/"Mais Lidas"/TV ao vivo) nunca mais rodava. Fix: servir o arquivo estático **sem nenhuma modificação** pra categoria raiz (byte a byte idêntico ao original) — restaura também o `Cache-Control` real (`no-cache`/`no-store` de `vercel.json`), que o código antigo sobrescrevia com cache público de 2 minutos. Subseções (`/categoria/sub/`, URLs novas sem versão rica anterior) continuam com o SSR editorial. Home intocada nas duas pontas.
+
+#### 7) Conteúdo fora de tema — achado em 2 canais, 2 fixes diferentes por restrição do projeto
+
+Roberto flagrou um card "NEGÓCIOS" na home mostrando crítica da minissérie Blade Runner 2099. Confirmado no banco: `user_tags=["economia"]`, `publish_method="economia_mercado"`, conteúdo 100% cultura/streaming.
+
+**PR #1020 (Economia/Mercado)** — `core/economia.js` atribui categoria FIXA por fonte RSS (Valor Econômico → "economia"), sem checar o tema real do item — o feed-fonte (syndication do Grupo Globo) às vezes mistura cultura junto com conteúdo financeiro. Fix: novo campo `RELEVANTE: sim/não` no `ECONOMIA_KERNEL` — a própria IA se autoavalia antes de reescrever; `autoEconomia()` rejeita quando `relevante===false`. Parseado de forma genérica (default `true` quando o kernel não emite o campo — zero efeito em qualquer outro canal).
+
+**Roberto escalou, correto**: *"isso está acontecendo em praticamente TODAS as categorias, nao era apenas em negócios!"* — investigação encontrou casos reais no pipeline GERAL também (`autoMaterias`, usa o **MASTER_PROMPT protegido pela Regra Zero-B**): "A ciência do risco" e resultado de loteria tagueados "negocios"; "Mercados disparam com anúncio de Trump sobre Irã" tagueado "tecnologia"; julgamento do caso Henry Borel e texto sobre falsos cognatos tagueados "familia". Apresentadas 2 opções a Roberto (1: linha nova no MASTER_PROMPT, mesmo custo, exige autorização por tocar prompt protegido; 2: chamada de IA separada, nunca toca o prompt, dobra o custo de API no canal mais usado do portal) — **autorizou explicitamente a opção 1**.
+
+**Fix (`3ad2819e`)**: MASTER_PROMPT V8.0 → V8.1 (mudança estritamente aditiva, datada e documentada no próprio arquivo) — nova linha `CATEGORIA_CONFIRMADA: sim/não` logo após `CATEGORIA`, reaproveitando o mesmo campo genérico `relevante` já criado. `autoMaterias()` rejeita quando a IA não confirma a categoria que ela mesma escolheu. `manual()` e os 2 helpers de revisão do admin (não gravam no banco) ficam fora, estruturalmente não usam esse campo.
+
+#### 8) Investigação (SEM fix) — gerador de Reels "consome dados e dá erro o tempo todo"
+
+Roberto: *"o admin e o gerador de conteudo para a montagem de cards para o feed (layout de feed e reels) nao funciona, só consome dados e me faz perder tempo. tudo errado e dando erro o tempo todo."* Ao mesmo tempo, avisou que ia desligar toda a automação pra conversarmos — **nenhum flag/toggle foi tocado por mim**.
+
+Achado real, com prova de log (109 avisos `[reels-render]` nas últimas ~5h, todos do mesmo padrão): quando a Meta rejeita um Reel por um motivo QUE NÃO é o áudio, o sistema dispara uma nova rodada imediatamente após qualquer desfecho (mecanismo pra não esperar até 15min quando dá certo) — e essa nova tentativa **esquece** que uma tentativa anterior já descobriu que precisa tirar o áudio, recomeçando do zero (com áudio) a cada uma das 3 tentativas permitidas (`REELS_MAX_RETRY_ATTEMPTS=3`). Resultado real, confirmado em 3 matérias presas: 3 tentativas, uma por minuto, sempre a mesma rejeição, nenhuma vira "pronto", e a matéria fica marcada `exhausted:true` silenciosamente no banco (sem nenhuma entrada de log final de "desistiu, motivo X" — `handleReelsRenderFail` grava em `metrics` mas nunca chama `writeLog`). Gasta até o dobro de chamadas reais à API da Meta por tentativa (com-áudio + sem-áudio), sem necessidade.
+
+**NENHUM código foi alterado** — Roberto pediu pra parar de agir sem ser solicitado (*"ESTÁ NA HORA DE VOCE ME OUVIR E PARAR DE AGIR SEM SER SOLICITADO!"*) antes de eu propor qualquer fix. Este achado fica registrado só como diagnóstico, pra retomar quando ele pedir.
+
+#### Estado de `api/` — 10 ARQUIVOS ✅ (confirmado no fim da sessão, inalterado)
+
+```
+article.js  category.js  ig-handler.js  institutional.js  landing.js
+live.js     manage.js    portal-posts.js  run_portal.js    sitemap.js
+```
+
+### ✅ CONFIRMADO NESTA SESSÃO (06-08/12/2026)
+
+| Sistema | Status |
+|---|---|
+| **2 novas actions de admin** (`editar_conteudo`, `get_post`) — sem tocar status/approved | ✅ EM PRODUÇÃO (PR #1010/#1011) |
+| **Colab automática do `@oterrasan` removida** (feed+Reels, OVC+Brasil On) — colunistas intocados | ✅ EM PRODUÇÃO (PR #1013) |
+| **Vazamento crítico da service_role JWT real** (4 locais, sem autenticação) — eliminado | ✅ EM PRODUÇÃO — confirmado com grep: 0 ocorrências em `public/` |
+| **`/admin/crm/` expondo 500 empresas/contatos reais sem login** — corrigido | ✅ EM PRODUÇÃO — testado com Playwright real, 5 cenários |
+| **Taxonomia extinta em `internal-page.js`, categoria `giro` sem cor/label, widget de eleição travado** | ✅ EM PRODUÇÃO |
+| **Bloqueio de seleção/impressão/clique-direito sitewide removido** (~50 páginas) | ✅ EM PRODUÇÃO |
+| **`/api/inteligencia` nunca teve handler — corrigido, 24 ferramentas reais** | ✅ EM PRODUÇÃO |
+| **Canonical/OG/JSON-LD ausentes na home e nas 13 páginas-raiz de categoria (Task #16, prioridade máxima)** — corrigido sem mexer em rota | ✅ EM PRODUÇÃO |
+| **og:image/publisher.logo 404 em 8 arquivos** — corrigido | ✅ EM PRODUÇÃO |
+| **URL antiga de artigo sem redirect pro canonical real após edição** — 301 adicionado | ✅ EM PRODUÇÃO |
+| **SSR real de 122 subseções + fix de 2 riscos críticos de env var** (home/categoria e artigo podiam cair 100% fora do ar) | ✅ EM PRODUÇÃO |
+| **Bug real de classificação de subseção em 4 canais** (0% de acerto) — corrigido | ✅ EM PRODUÇÃO |
+| **🔴 Regressão real no layout rico `.cat-corpo` das categorias — identificada e revertida** | ✅ EM PRODUÇÃO — Roberto confirmou a causa certa antes de eu corrigir |
+| **Conteúdo fora de tema no canal Economia/Mercado** — `RELEVANTE:sim/não` no kernel | ✅ EM PRODUÇÃO |
+| **Conteúdo fora de tema no pipeline geral** (MASTER_PROMPT, autorizado por Roberto) — `CATEGORIA_CONFIRMADA:sim/não` | ✅ EM PRODUÇÃO |
+| **Gerador de Reels "consome dados, erro o tempo todo"** — causa real encontrada (retry esquece que já tirou o áudio, 3 tentativas em poucos minutos, sem log final) | ❌ NÃO CORRIGIDO — Roberto pediu pra parar de agir sem ser solicitado; fica como diagnóstico puro |
+
+#### 🔧 Pendências para a próxima sessão
+
+1. **Resposta direta e honesta já dada a Roberto, registrar aqui**: não é possível certificar que TODO possível erro de SEO/indexação foi corrigido — só o que foi especificamente investigado e tem prova real (os itens da tabela acima). Não há controle sobre o cronograma de reindexação do Google.
+2. **Reels "consome dados, erro o tempo todo"** — causa real já diagnosticada (ver item 8 acima), SEM fix aplicado. Esperar Roberto pedir explicitamente antes de mexer em `handleReelsRenderJob`/`handleReelsRenderSemAudio`/`handleReelsRenderFail` (`api/manage.js`).
+3. **Automação toda pausada por decisão do próprio Roberto** (ele disse que ia desligar tudo pra conversar) — **nunca tocar em `AUTOMATION`/`IG_AUTOMATION_ENABLED`/`REELS_AUTOMATION_ENABLED`/`SISTEMA_LIGADO`/`BON_IG_ENABLED` sem pedido explícito dele**.
+4. Demais pendências de sessões anteriores seguem válidas (ver lista da sessão 02/12/2026 acima — decisão sobre reescrever histórico do git, hipótese do projeto "Politica" suspenso, conta de captura do Instagram, fila de vídeo, `/colunistas/` sem og:/twitter:).
