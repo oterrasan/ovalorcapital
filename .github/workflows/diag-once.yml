@@ -1,9 +1,54 @@
-name: diag-once (temporario)
+name: diag-once
 on:
-  workflow_dispatch:
+  push:
+    branches:
+      - diag/valor-ad-image
+    paths:
+      - ".github/workflows/diag-once.yml"
 jobs:
   diag:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - name: Nada a fazer no momento
-        run: echo "placeholder inerte — usado só sob demanda para diagnosticos pontuais"
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install deps
+        run: npm install rss-parser axios cheerio
+      - name: Fetch Valor feed + inspect og:image pattern
+        run: |
+          node << 'EOF'
+          const RSSParser = require("rss-parser");
+          const axios = require("axios");
+          const cheerio = require("cheerio");
+
+          const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
+          const parser = new RSSParser({ timeout: 8000, headers: { "User-Agent": UA } });
+
+          (async () => {
+            const feed = await parser.parseURL("http://pox.globo.com/rss/valor");
+            console.log("ITENS NO FEED:", feed.items.length);
+            const items = feed.items.slice(0, 15);
+            for (const item of items) {
+              try {
+                const res = await axios.get(item.link, {
+                  timeout: 10000,
+                  headers: { "User-Agent": UA, "Accept": "text/html,*/*;q=0.8" },
+                  maxRedirects: 5,
+                });
+                const $ = cheerio.load(res.data);
+                const ogImage = $('meta[property="og:image"]').attr("content") || "";
+                const twImage = $('meta[name="twitter:image"]').attr("content") || "";
+                const title = $('meta[property="og:title"]').attr("content") || item.title;
+                console.log("---");
+                console.log("LINK:", item.link);
+                console.log("TITULO:", title);
+                console.log("OG_IMAGE:", ogImage);
+                console.log("TW_IMAGE:", twImage);
+              } catch (e) {
+                console.log("ERRO em", item.link, ":", e.message);
+              }
+            }
+          })().catch(e => { console.error("FATAL:", e); process.exit(1); });
+          EOF
