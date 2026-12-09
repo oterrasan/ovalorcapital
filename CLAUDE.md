@@ -6,6 +6,35 @@
 
 ---
 
+## HANDOFF FEED IG — HALO DE LEGIBILIDADE + NITIDEZ DA FOTO — 09/12/2026
+
+> Continuação da sessão "fix template feed IG + remontagem em massa" (ver seção 15, sessão 09/12/2026, PR #1034/#1036/#1038). Roberto viu o resultado REAL publicado e reportou dois problemas novos sobre o mesmo template:
+> 1. *"Qualidade e clareza do texto, simplesmente uma Bosta. Mal da pra ler !!! Corrija imediatamente e aplique as correções urgentemente em todos os posts que já estão aprovados na fila"*
+> 2. *"Não é só isso. Está ruim de definição !!!!"* (sobre a foto, não o texto)
+
+**Fix 1 — halo de legibilidade da manchete (PR #1039, mergeado, commit `e852660a`):**
+- Causa real do texto ilegível: o halo escuro atrás do texto (introduzido no fix anterior, PR #1034) usava blur de só 14% do tamanho da fonte — halo fino, borda por letra. Sobre áreas CLARAS da foto (pele, camisa branca) ficava quase transparente, sem contraste nenhum pro texto branco.
+- Fix em `buildMolduraHeadlineLayers()` (`core/instagram_image.js`): blur aumentado pra 35% do fontSize (funde letras numa faixa escura contínua, não mais contorno fino) + o mesmo halo composto 3x empilhado (cada camada soma opacidade) pra garantir preto quase sólido mesmo com blur largo diluindo o alfa.
+- `HEADLINE_VERSION`: `v11-moldura-sem-caixa-foto-95pct` → `v12-halo-forte-legibilidade`
+
+**Fix 2 — nitidez da foto (PR #1042, mergeado, commit `47da998e`):**
+- Causa real: o fix da moldura (PR #1034, `FRAME_CONTENT_INSET` 108→65px) fez a foto passar a ocupar ~95% do quadro em vez de ~2/3 — fotos de origem com resolução modesta agora precisam de ampliação maior, e o resize sozinho (mesmo com lanczos3, kernel padrão do sharp) amolece a imagem numa ampliação grande.
+- Fix em `buildCroppedPhoto()` (`core/instagram_image.js`): adicionado `.sharpen({ sigma: 1.1, m1: 0.5, m2: 1.4 })` imediatamente após o `.resize(...)` — mesmo princípio já usado nos Reels (`NITIDEZ = "unsharp=5:5:0.55:3:3:0.0"` em `scripts/render-instagram-reel.mjs`, aplicado depois do scale lanczos do ffmpeg): nitidez sempre em cima do pixel já esticado, nunca antes, senão reforça ruído da imagem pequena em vez da definição real.
+- `HEADLINE_VERSION`: `v12-halo-forte-legibilidade` → `v13-foto-nitidez-unsharp`
+
+**Armadilha de branch-reuse encontrada e resolvida nesta sessão:** depois do squash-merge do PR #1039, tentei commitar o fix de nitidez na MESMA branch local (`claude/fix-headline-halo-...`) já mergeada — GitHub reportou merge conflict real (`mergeable_state: "dirty"`) porque a branch ainda carregava o commit pré-squash. Corrigido fechando a PR ruim (#1041) e abrindo uma nova branch a partir do `main` atualizado, com `git cherry-pick` do commit do fix — PR #1042 limpo. **Lição: sempre abrir branch nova a partir do `main` atualizado pra cada fix independente, nunca reaproveitar uma branch já mergeada.**
+
+**Remontagem em massa (2ª rodada desta sessão) — 151/151 com sucesso:**
+- `feed_listar_pendentes` (action em `api/manage.js`) foi ampliada nesta sessão: antes só listava posts com `aprovado` ainda não setado; agora lista TODO post com `instagram_feed_template.status === "ready"` ainda não publicado/reservado no Instagram (`_jaPublicadoOuReservadoNoInstagram`), aprovado ou não — porque Roberto pediu explicitamente "aplique... em todos os posts que já estão aprovados na fila". `handleFeedRemontar` já bloqueia sozinho quem já foi publicado, então é seguro incluir os aprovados: remontar não republica nada, só regenera a imagem e volta o template pra `status: "pending"` (precisa reaprovar).
+- **Atenção pro endpoint:** `feed_remontar` espera o parâmetro `body.post_id`, **não** `body.id` — `feed_listar_pendentes` retorna `{id, titulo}`, então ao iterar o resultado é preciso remapear pra `post_id` na chamada de `feed_remontar`. Nesta sessão isso causou as primeiras 20 chamadas falharem com `post_id_obrigatorio` até a correção.
+- Resultado final: **151/151 posts remontados com sucesso**, ambas as correções (halo + nitidez) aplicadas em todos. Todos voltaram para `status: "pending"` — Roberto precisa reaprovar cada um no admin antes de ir ao ar.
+
+**Pendências ao final desta sessão:**
+- `instagram_source_image_invalid` (base64 data-URL quebrando o Feed) — ainda não corrigido, carregado de sessões anteriores.
+- Revisão de tom editorial das legendas/manchetes — não escopado ainda.
+
+---
+
 ## HANDOFF REELS OVC - 09/09/2026
 
 O acabamento de videos, a melhoria de nitidez e a remocao automatica de encerramentos promocionais estao documentados em `REELS_OVC_PROCESSAMENTO.md`. Leia esse arquivo antes de alterar `scripts/render-instagram-reel.mjs`, `api/manage.js` ou o job de Reels em `.github/workflows/instagram-auto.yml`.
