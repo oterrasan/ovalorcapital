@@ -2305,11 +2305,14 @@ async function handleFeedRemontar(req, res, body) {
 // DOS REELS... IGUAL EM TODAS AS FUNCIONALIDADES" — mesmo contrato exato
 // de handleReelsSetLayout (ver acima): campo ausente no corpo = mantém o
 // que já tinha; null explícito = reseta pro automático; objeto inválido =
-// 400. Único campo que o Reel não tem é caption_override (legenda do
-// Instagram não existe pra vídeo — Reels usa a legenda real do post, sem
-// override próprio). Sempre remonta na hora (síncrono, sem fila — Feed
-// não depende de runner externo como o Reel) e devolve o metrics fresco
-// pro admin já atualizar a prévia.
+// 400. Sempre remonta na hora (síncrono, sem fila — Feed não depende de
+// runner externo como o Reel) e devolve o metrics fresco pro admin já
+// atualizar a prévia.
+// 09/12/2026 — correção do comentário acima: "Reel não tem caption_override"
+// deixou de ser verdade — Roberto reportou a legenda do Reel sempre
+// voltando pro automático (porque, de fato, nunca existia a opção de
+// editar). handleReelsSetLayout ganhou o mesmo campo, com o mesmo
+// contrato (ver lá).
 async function handleFeedSetAdjustments(req, res, body) {
   if (!checkAdmin(req, body)) return res.status(401).json({ ok: false, error: "unauthorized" });
   const postId = String(body?.post_id || "").trim();
@@ -2999,7 +3002,13 @@ async function handleReelsRenderJob(req, res, body) {
     // Conta escolhida por Roberto ao aprovar o Reel; sem escolha, @ovalorcapital.
     const contaReel = contaEscolhida === "ovalorcapital" ? null : await _igContaIdPorUsername(contaEscolhida);
     if (contaEscolhida !== "ovalorcapital" && !contaReel) throw new Error(`conta @${contaEscolhida} inativa ou sem token`);
-    ig = await createReelContainerResumable(await _reelsLegenda(candidate, contaEscolhida), contaReel, coverPronta ? { coverUrl: coverPronta } : {});
+    // 09/12/2026 — legenda editada manualmente (ver handleReelsSetLayout,
+    // caption_override) usada ao pé da letra, sem regenerar — mesmo
+    // princípio já usado pro Feed (caption_preview nunca é recalculado
+    // depois de pronto). Sem override, continua a legenda automática de
+    // sempre (_reelsLegenda).
+    const legenda = String(processing.caption_override || "").trim() || await _reelsLegenda(candidate, contaEscolhida);
+    ig = await createReelContainerResumable(legenda, contaReel, coverPronta ? { coverUrl: coverPronta } : {});
   } catch (igError) {
     processing.status = "error";
     processing.exhausted = processing.attempts >= REELS_MAX_RETRY_ATTEMPTS;
@@ -3513,6 +3522,16 @@ async function handleReelsSetLayout(req, res, body) {
     // Sem "borda_cor" no pedido = mantém a cor já escolhida antes (ou null
     // = padrão laranja, ver REEL_BORDA_COR_PADRAO no render script).
     borda_cor: body?.borda_cor === undefined ? (previous.borda_cor || null) : _reelsSanitizarBordaCor(body.borda_cor),
+    // 09/12/2026 — Roberto: "a legenda volta pro automatico". Paridade com
+    // o caption_override do Feed (mesmo contrato: campo ausente no pedido =
+    // mantém o que já tinha; string vazia/null = volta pra legenda
+    // automática, gerada de _reelsLegenda() na hora de criar o container
+    // — ver handleReelsRenderJob). Sanitização simples (string, até 2200
+    // chars — mesmo teto já usado por sanitizeCardHighlights/afins neste
+    // arquivo pra texto de legenda).
+    caption_override: body?.caption_override === undefined
+      ? (previous.caption_override || null)
+      : (String(body.caption_override || "").trim().slice(0, 2200) || null),
     queued_at: new Date().toISOString(),
     priority_at: new Date().toISOString(),
     attempts: 0,
