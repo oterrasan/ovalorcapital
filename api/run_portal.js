@@ -45,6 +45,20 @@ const SENSITIVE_IMAGE_RE = /(agress|acus|crime|prisao|morte|morre|ferid|violenci
 // erro de leitura, mesmo padrão de automacaoAtiva() abaixo.
 async function sistemaGeralLigado() { try { const { data } = await supabase.from("config").select("value").eq("key", "SISTEMA_LIGADO").limit(1); return !(data && data[0] && data[0].value === "off"); } catch (_) { return false; } }
 async function automacaoAtiva() { try { const { data } = await supabase.from("config").select("value").eq("key", "AUTOMATION").single(); if (data?.value !== "on") return false; return await sistemaGeralLigado(); } catch (_) { return false; } }
+// 09/12/2026 — Roberto, furioso, com dado real confirmado: "mesmo eu
+// pausando, o sistema continua capturando videos... ele nao acata meus
+// comandos". Causa raiz real: este helper (REELS_CAPTURA_ENABLED, botão
+// dedicado "🎬 Captura de Reels" do admin — ver reelsCapturaLigada() em
+// api/manage.js, onde já existia) NUNCA tinha sido duplicado aqui em
+// run_portal.js (mesma convenção do projeto pra sistemaGeralLigado/
+// automacaoAtiva acima: zero import cruzado entre os dois arquivos
+// serverless). Resultado: handleLinkJobsPendentes (abaixo) só respeitava
+// a pausa noturna 00h-06h — nenhum dos botões de pausa do admin (Interruptor
+// Geral, Captura de Reels, Automação) parava a ENTREGA de jobs já na fila
+// pro runner baixar/montar. Fail-OPEN em erro de leitura, mesmo padrão já
+// usado pelo gêmeo em api/manage.js — chave opcional, uma falha
+// transitória de leitura não deve travar a captura sozinha.
+async function reelsCapturaLigada() { try { const { data } = await supabase.from("config").select("value").eq("key", "REELS_CAPTURA_ENABLED").limit(1); return !(data && data[0] && data[0].value === "off"); } catch (_) { return true; } }
 // 29/09/2026 — generalizado pra aceitar publish_method (era fixo em "portal",
 // só servia pra autoMaterias). Reaproveitado agora pelo teto diário do Radar
 // do Esporte — ver comentário em cima de ESPORTES_LIMITE_DIARIO_PADRAO.
@@ -616,7 +630,23 @@ async function handleLinkJobsPendentes(req, res, body) {
   // pausa, filtra por job — descoberta automática (sem origem:"manual",
   // robô de TikTok/Instagram) continua bloqueada; link colado por Roberto
   // (_filaAutomaticaSocial, origem:"manual") passa direto, a qualquer hora.
-  const pausado = pausaNoturnaAtiva();
+  //
+  // 09/12/2026 — 🔴 BUG REAL CONFIRMADO: Roberto, furioso, "mesmo eu
+  // pausando, o sistema continua capturando videos... ele nao acata meus
+  // comandos". `pausado` aqui SÓ considerava a pausa noturna automática
+  // (00h-06h) — nenhum dos botões manuais de pausa do admin (Interruptor
+  // Geral/SISTEMA_LIGADO, Captura de Reels/REELS_CAPTURA_ENABLED,
+  // Automação/AUTOMATION) era checado. Resultado real: jobs de descoberta
+  // automática (robô TikTok/Instagram) já na fila continuavam sendo
+  // entregues ao runner e capturados/montados DURANTE O DIA, mesmo com
+  // qualquer um desses botões desligado — exatamente o oposto do que os
+  // comentários de 18/11 e 19/11 acima já diziam ser a intenção ("sistema
+  // todo deve ser travado... em NADA" / "nao quero isso rodando o tempo
+  // todo"). Fix: pausado agora soma os 3 botões manuais aos da automação
+  // (automacaoAtiva() já embute o Interruptor Geral/SISTEMA_LIGADO),
+  // mantendo intacta a exceção pra link colado manualmente (origem:"manual"
+  // continua passando a qualquer hora, com qualquer botão desligado).
+  const pausado = pausaNoturnaAtiva() || !(await automacaoAtiva()) || !(await reelsCapturaLigada());
   // 20/11/2026 — 🔴 causa raiz real de "nada sai da fila, fica tudo 'Na
   // fila' pra sempre" (confirmado com dado real: 1.712 pedidos acumulados,
   // alguns com 10 dias, todos status:pending/attempts:0 — nunca sequer
@@ -722,6 +752,11 @@ const TIKTOK_ROBO_IDADE_MAX_MS = 3 * 3600 * 1000;
 async function handleMetropolesTiktokRegistrar(req, res, body) {
   if (!_linkTokenOk(req, body)) return res.status(401).json({ ok: false, error: "unauthorized" });
   if (!(await automacaoAtiva())) return res.status(200).json({ ok: true, generated: 0, info: "automacao_geral_desligada" });
+  // 09/12/2026 — botão dedicado "🎬 Captura de Reels" (REELS_CAPTURA_ENABLED)
+  // nunca parava a DESCOBERTA de vídeo novo aqui, só a renderização em
+  // handleReelsRenderJob — robô continuava marcando/enfileirando vídeos
+  // novos com o botão desligado. Ver reelsCapturaLigada() acima.
+  if (!(await reelsCapturaLigada())) return res.status(200).json({ ok: true, generated: 0, info: "captura_de_reels_pausada" });
   // 18/11/2026 — Roberto, furioso, com print real do admin mostrando posts
   // criados às 03h36-04h11 BRT: "nao é pra gerar conteudo de madrugada em
   // NADA... o sistema so deve produzir conteudos se forem manuais e se eu
@@ -786,6 +821,9 @@ async function autoMetropolesTiktok(req, res, body) {
 async function handleInstagramRoboRegistrar(req, res, body) {
   if (!_linkTokenOk(req, body)) return res.status(401).json({ ok: false, error: "unauthorized" });
   if (!(await automacaoAtiva())) return res.status(200).json({ ok: true, generated: 0, info: "automacao_geral_desligada" });
+  // 09/12/2026 — mesmo fix do robô de TikTok acima (ver comentário lá) —
+  // botão dedicado "🎬 Captura de Reels" também precisa parar a descoberta.
+  if (!(await reelsCapturaLigada())) return res.status(200).json({ ok: true, generated: 0, info: "captura_de_reels_pausada" });
   // Mesma regra de 18/11/2026 já aplicada ao robô de TikTok (nunca gerar
   // conteúdo de madrugada sem ação manual de Roberto) — esta função só
   // lista e enfileira, mas o pedido dele foi "sistema todo", sem exceção.
