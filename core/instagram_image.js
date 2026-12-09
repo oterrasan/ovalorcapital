@@ -17,9 +17,16 @@ const PHOTO_HEIGHT = px(960);
 // FRAME_BG_STOPS), escalados pela mesma fração SCALE/px() já usada pra
 // manter paridade de proporção entre Reel e Feed.
 const FRAME_BORDA_COR = "#D4AF37"; // mesma cor dourada de sempre (REEL_BORDA_COR_PADRAO)
-const FRAME_BORDA_MARGEM = px(55);
-const FRAME_BORDA_ESPESSURA = px(18);
-const FRAME_CONTENT_INSET = px(108); // moldura + passe-partout até a foto real, nos 4 lados
+// 09/12/2026 — Roberto: "a imagem deve ser alocada dentro da moldura dourada
+// e preencher 95% de todo o espaço disponível dentro do quadrado da
+// moldura... dourada e mais fina". Antes havia um "passe-partout" (fundo
+// gradiente) de 35 unidades de referência entre a borda e a foto real,
+// fazendo a foto ocupar só ~92% da área e parecendo uma moldura dupla.
+// Borda mais fina (18→10) e inset reduzido (108→65) para a foto encostar
+// quase direto na borda, preenchendo ~95% do espaço interno real.
+const FRAME_BORDA_MARGEM = px(32);
+const FRAME_BORDA_ESPESSURA = px(10);
+const FRAME_CONTENT_INSET = px(65); // moldura + respiro mínimo até a foto real, nos 4 lados
 const PHOTO_LEFT = FRAME_CONTENT_INSET;
 const PHOTO_TOP = FRAME_CONTENT_INSET;
 const PHOTO_WIDTH = W - FRAME_CONTENT_INSET * 2;
@@ -68,7 +75,7 @@ const BUCKET = "post-images";
 const PREFIX = "instagram";
 const OVERLAY_PATH = new URL("../public/assets/ig-overlay-ovc-canva.png", import.meta.url);
 const HEADLINE_FONT_PATH = fileURLToPath(new URL("../public/assets/fonts/Inter-Variable.ttf", import.meta.url));
-const HEADLINE_VERSION = "canva-headline-v10-feed-editor-paridade-reels";
+const HEADLINE_VERSION = "canva-headline-v11-moldura-sem-caixa-foto-95pct";
 const HEADLINE_BOX = {
   y: px(705),
   width: px(780),
@@ -91,7 +98,10 @@ const HEADLINE_BOX_BOLD = {
   maxFontSize: px(62),
   minFontSize: px(44)
 };
-const HIGHLIGHT_COLOR = "#f28c22";
+// 09/12/2026 — Roberto: "cor branca em tudo e a palavra de destaque vermelha
+// bem forte". Era laranja (#f28c22); agora vermelho forte, usado tanto na
+// manchete automática (moldura) quanto no destaque padrão do editor manual.
+const HIGHLIGHT_COLOR = "#FF1A1A";
 const STOPWORDS = new Set([
   "A", "O", "AS", "OS", "UM", "UMA", "UNS", "UMAS",
   "DE", "DA", "DO", "DAS", "DOS", "E", "EM", "NO", "NA", "NOS", "NAS",
@@ -309,32 +319,20 @@ function wrapHeadline(text, fontSize, maxWidth, maxLines, factor = 1) {
 // "preto sem destaque" — nunca "preto + destaque colorido" — e não quero
 // arriscar mudar o comportamento do caminho bold/capa de Reel (ainda sem
 // nenhum chamador real, mas intocado de propósito, fora do escopo pedido).
-const MOLDURA_YELLOW = "#F7FA14";
-// 30/11/2026 — moldura/margem reais aplicadas (ver FRAME_* acima): largura
-// e posição da caixa amarela agora relativas ao retângulo reduzido da foto
-// (PHOTO_WIDTH/PHOTO_HEIGHT_FRAMED), não mais à tela inteira — mesma
-// proporção medida nos 2 vídeos de referência do Reel (91% da largura do
-// vídeo, ~57,5% da altura do vídeo até o fim da caixa).
-//
-// 30/11/2026 (correção) — maxFontSize/minFontSize/paddingY/radius/lineGap
-// estavam copiados com valores MAIORES que os reais do Reel (HEADLINE_BOX
-// em scripts/render-instagram-reel.mjs, confirmado via grep como a
-// constante realmente usada por buildHeadlineLayer(), não código morto).
-// Isso inflava a caixa amarela do Feed bem além do que a referência mostra
-// (medido: caixa real ocupa ~10,9% da altura do quadro; com os valores
-// errados a nossa chegava a 23,6% — mais que o dobro), empurrando o texto
-// pra cima e cobrindo rosto nas fotos. Valores agora copiados 1:1 do Reel
-// (escalados por px() só onde a métrica depende de resolução de tela).
+const MOLDURA_YELLOW = "#F7FA14"; // mantida só pro estilo "moldura" opcional do editor manual
+// 09/12/2026 — Roberto: "o título da manchete deve vir menor e em posição
+// mais baixo e FORA de caixa amarela. Cor branca em tudo e a palavra de
+// destaque vermelha bem forte." Manchete automática (usada em todo post
+// sem customização manual — a imensa maioria da fila) não desenha mais
+// nenhuma caixa: texto solto sobre a foto, menor, ancorado perto do fim do
+// quadro em vez do meio (onde cobria rosto).
 const MOLDURA_BOX = {
-  width: Math.round(PHOTO_WIDTH * 0.91),
-  paddingX: px(36),
-  paddingY: px(28),
-  radius: px(20),
+  width: Math.round(PHOTO_WIDTH * 0.84),
   maxLines: 4,
-  maxFontSize: px(42),
-  minFontSize: px(30),
-  lineGap: 1.18,
-  bottomAnchor: PHOTO_TOP + Math.round(PHOTO_HEIGHT_FRAMED * 0.575)
+  maxFontSize: px(32),
+  minFontSize: px(22),
+  lineGap: 1.22,
+  bottomAnchor: PHOTO_TOP + Math.round(PHOTO_HEIGHT_FRAMED * 0.93)
 };
 const TOP_BRAND_PATH = new URL("../public/assets/ig-top-brand-ovc.png", import.meta.url);
 // 17/11/2026 — Roberto: "a posição do ícone do cabeçalho... deve ser
@@ -402,7 +400,7 @@ function renderMolduraLineMarkup(line, highlightWord, state) {
     const token = normalizeWord(part);
     const highlight = !state.used && highlightWord && token === highlightWord;
     if (highlight) state.used = true;
-    return `<span foreground="${highlight ? HIGHLIGHT_COLOR : "#050505"}">${escapeXml(part)}</span>`;
+    return `<span foreground="${highlight ? HIGHLIGHT_COLOR : "#ffffff"}">${escapeXml(part)}</span>`;
   }).join("");
 }
 
@@ -410,7 +408,7 @@ async function buildMolduraHeadlineLayers(title) {
   const normalized = String(title || "").replace(/\s+/g, " ").trim().toUpperCase();
   if (!normalized) return [];
   const box = MOLDURA_BOX;
-  const inner = box.width - box.paddingX * 2;
+  const inner = box.width;
   let fontSize = box.minFontSize;
   let lines = wrapHeadline(normalized, fontSize, inner, box.maxLines);
   for (let size = box.maxFontSize; size >= box.minFontSize; size -= 2) {
@@ -422,13 +420,8 @@ async function buildMolduraHeadlineLayers(title) {
     }
   }
   const lineHeightPx = Math.round(fontSize * box.lineGap);
-  const boxHeight = box.paddingY * 2 + lineHeightPx * lines.length;
-  const boxTop = Math.max(0, box.bottomAnchor - boxHeight);
-  const boxLeft = Math.round((W - box.width) / 2);
-  const rect = await sharp(Buffer.from(
-    `<svg width="${box.width}" height="${boxHeight}" xmlns="http://www.w3.org/2000/svg">` +
-    `<rect x="0" y="0" width="${box.width}" height="${boxHeight}" rx="${box.radius}" ry="${box.radius}" fill="${MOLDURA_YELLOW}"/></svg>`
-  )).png().toBuffer();
+  const textHeight = lineHeightPx * lines.length;
+  const textTop = Math.max(PHOTO_TOP, box.bottomAnchor - textHeight);
   const highlightWord = chooseHighlightWord(normalized);
   const highlightState = { used: false };
   const markup = lines.map(line => renderMolduraLineMarkup(line, highlightWord, highlightState)).join("\n");
@@ -441,9 +434,15 @@ async function buildMolduraHeadlineLayers(title) {
     }
   }).png().toBuffer();
   const meta = await sharp(text).metadata();
+  const left = Math.max(0, Math.round((W - (meta.width || 0)) / 2));
+  // Sem caixa de fundo (Roberto, 09/12/2026): a legibilidade agora vem de
+  // um halo escuro (silhueta preta da própria letra, borrada) desenhado
+  // atrás do texto branco/vermelho — funciona sobre qualquer foto.
+  const haloBlur = Math.max(1, Math.round(fontSize * 0.14));
+  const halo = await sharp(text).ensureAlpha().tint({ r: 0, g: 0, b: 0 }).blur(haloBlur).toBuffer();
   return [
-    { input: rect, left: boxLeft, top: boxTop },
-    { input: text, left: Math.round((W - (meta.width || 0)) / 2), top: boxTop + Math.round((boxHeight - (meta.height || 0)) / 2) }
+    { input: halo, left, top: textTop },
+    { input: text, left, top: textTop }
   ];
 }
 
