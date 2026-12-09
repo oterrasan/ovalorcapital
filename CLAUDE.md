@@ -12204,3 +12204,45 @@ live.js     manage.js    portal-posts.js  run_portal.js    sitemap.js
 1. **Decisão de Roberto sobre os 21 posts despublicados** (reaprovar com foto real, ou deletar) — não decidir por ele.
 2. **Aguardando Roberto confirmar** se quer os 2 follow-ups de performance acima (endpoint `/api/manage` genérico, widgets Interruptor sempre inativos) — não iniciar sem autorização.
 3. Demais pendências de sessões anteriores seguem válidas (ver lista acima — Valor Econômico PR #1027, 06-08/12/2026, 02/12/2026).
+
+---
+
+### Sessão 09/12/2026 — FIX TEMPLATE FEED DO INSTAGRAM (moldura/manchete) + REMONTAGEM EM MASSA
+
+#### Contexto
+
+Roberto reportou que o template do Feed do Instagram, recém-criado, estava "uma verdadeira bosta": edições no painel admin não persistiam (sistema voltava ao padrão automático), a pré-visualização do admin não correspondia ao que era publicado (admin mostrava foto inteira com 2 pessoas, publicado cortava e mostrava só 1 rosto), e a caixa amarela da manchete cobria proporção excessiva da foto.
+
+#### Causa raiz identificada
+
+Em `core/instagram_image.js`, a foto não preenchia a moldura por causa de um `FRAME_CONTENT_INSET` (108px) muito maior que a soma de margem+espessura da borda (55+18=73px), combinado com borda grossa e gradiente metálico de fundo visível nesse vão — criava a ilusão de "moldura dupla" (Roberto corrigiu explicitamente: **NÃO existe moldura dupla**, é uma única moldura dourada). O renderizador automático de manchete (`buildMolduraHeadlineLayers()`, usado por todos os posts sem customização manual) sempre desenhava uma caixa amarela atrás do texto, posicionada na faixa central-superior da foto — cobrindo rostos.
+
+#### Fix aplicado (PR #1034 — mergeado em main, commit `76586482`)
+
+Arquivo: `core/instagram_image.js`
+
+- **Moldura mais fina e foto a 95% do espaço interno**: `FRAME_BORDA_MARGEM` 55→32px, `FRAME_BORDA_ESPESSURA` 18→10px, `FRAME_CONTENT_INSET` 108→65px.
+- **Caixa amarela da manchete REMOVIDA por completo** no caminho automático (`buildMolduraHeadlineLayers()`) — texto menor (`maxFontSize` 42→32, `minFontSize` 30→22), ancorado bem mais abaixo na foto (`bottomAnchor` de ~57,5% para ~93% da altura), cor branca no texto normal e vermelho forte (`HIGHLIGHT_COLOR` `#f28c22`→`#FF1A1A`) na palavra de destaque, com uma camada de "halo" borrado preto atrás do texto para garantir legibilidade sem precisar de caixa.
+- `HEADLINE_VERSION` incrementada (`...v10...` → `...v11-moldura-sem-caixa-foto-95pct`) — isso muda o hash usado como path no Supabase Storage, forçando regeneração de qualquer imagem já cacheada na próxima vez que o post for remontado.
+- O editor manual (`buildFeedHeadlineLayer()`, com a opção `estilo==="moldura"` que ainda mantém caixa) **não foi alterado** — a correção foi especificamente no caminho automático usado pelos 171 posts da fila. Herdou apenas a nova cor de destaque vermelha.
+
+Validado com `node --check core/instagram_image.js` antes e depois. CI verde, PR mergeado via squash, deploy em produção confirmado com sucesso.
+
+#### Remontagem em massa dos posts pendentes
+
+Como a correção de template só se aplica a imagens *renderizadas de novo* (o cache por hash não é automaticamente invalidado em posts já montados antes do fix), Roberto pediu um comando para remontar todos os posts pendentes da Fila do Feed de uma vez.
+
+**Endpoint novo (PR #1036 — mergeado em main, commit `9e2105b9`):** `action=feed_listar_pendentes` em `api/manage.js` — lista (read-only, protegido por `checkAdmin`) os ids de posts com `instagram_feed_template.status==="ready"` e `aprovado!==true`, mesmo filtro que o componente `FeedFilaAprovacao()` do admin usa client-side direto no Supabase. Adicionado porque esta sessão rodou num sandbox sem acesso direto de rede ao Supabase (confirmado via 403 do agent-proxy) — só a API já publicada em produção consegue consultar o banco.
+
+**Execução do remontar em lote** (via chamadas HTTPS diretas à API de produção, host liberado no ambiente via `update_environment` para esta sessão):
+1. `feed_listar_pendentes` → 172 posts pendentes encontrados.
+2. Loop de `feed_remontar` (1 chamada por post, 1s de intervalo) contra `https://www.ovalorcapital.com.br/api/manage`.
+3. **Resultado: 168 de 171 remontados com sucesso** com o template novo (moldura fina, foto a 95%, manchete sem caixa, texto branco/vermelho). 3 falhas:
+   - 1 já estava publicada no Instagram (`materia_ja_publicada_no_instagram` — comportamento esperado, `handleFeedRemontar` bloqueia remontar o que já foi ao Instagram).
+   - 2 com `instagram_source_image_invalid` — **mesmo bug separado que Roberto já tinha mencionado** (posts cuja imagem de origem é uma data-URL base64 em vez de `http(s)://`; `prepareInstagramImage()` rejeita explicitamente qualquer `sourceUrl` que não comece com `http`). Ainda não corrigido nesta sessão — ver pendências.
+
+#### 🔧 Pendências para a próxima sessão
+
+1. **Bug `instagram_source_image_invalid`** (imagem de origem em base64 em vez de URL http(s)) — identificado, não corrigido. Afeta pelo menos 2 posts conhecidos desta sessão; provavelmente mais na fila geral. Fix provável: em `prepareInstagramImage()` (`core/instagram_image.js`), ou fazer upload do base64 pro Supabase Storage e usar a URL resultante, ou resolver a imagem original antes de chegar nesse ponto.
+2. **Revisão do tom editorial das legendas e manchetes do Instagram** — Roberto pediu ("está na hora de rever o tom das publicações") mas não deu escopo específico ainda; não iniciado.
+3. **Verificar visualmente em produção** o novo template em pelo menos 1-2 posts remontados (ex.: abrir o admin > Fila do Feed e comparar preview vs. o que seria publicado) — esta sessão validou via CI/deploy mas não com captura visual real pós-remontagem.
