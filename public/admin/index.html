@@ -1318,6 +1318,15 @@ function ReelEnquadramentoEditor({ post, info, onMetrics, onClose }) {
   // diferentes pra não confundir. null salvo = usa o laranja padrão do
   // render script (REEL_BORDA_COR_PADRAO).
   const [bordaCor, setBordaCor] = useState(info?.borda_cor || '#f28c22');
+  // 09/12/2026 — Roberto, furioso: "a legenda volta pro automatico". Causa
+  // raiz real: Reel nunca teve caption_override (ver comentário em
+  // handleReelsRenderJob/api/manage.js) — a legenda sempre era reconstruída
+  // do zero a partir da matéria (_reelsLegenda → buildInstagramCaption),
+  // sem nenhuma forma de editar. Paridade com o Feed (que já tem
+  // caption_override desde a Fila do Feed) — mesmo padrão: vazio = legenda
+  // automática de sempre, texto = usado ao pé da letra na publicação.
+  const [legenda, setLegenda] = useState(info?.caption_override || '');
+  const restaurarLegenda = () => setLegenda('');
   const mancheteRef = useRef(null);
   const playerRef = useRef(null);
   const dragRef = useRef(null);
@@ -1474,7 +1483,7 @@ function ReelEnquadramentoEditor({ post, info, onMetrics, onClose }) {
         rect: { x: Math.round(layout.rect.x), y: Math.round(layout.rect.y), w: Math.round(layout.rect.w / 2) * 2, h: Math.round(layout.rect.h / 2) * 2 },
         ...(trim ? { trim } : {})
       };
-      const r = await fetch('/api/manage', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-admin-password': ADMIN_PASS }, body: JSON.stringify({ action: 'reels_set_layout', post_id: post.id, layout: L, headline: mancheteParaSalvar(), borda_cor: bordaCor }) });
+      const r = await fetch('/api/manage', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-admin-password': ADMIN_PASS }, body: JSON.stringify({ action: 'reels_set_layout', post_id: post.id, layout: L, headline: mancheteParaSalvar(), borda_cor: bordaCor, caption_override: legenda.trim() || null }) });
       const d = await r.json();
       if (!d.ok) {
         const erros = { reel_ja_publicado: 'Este Reel já foi publicado.', sem_video_original_para_montar: 'O vídeo original não está mais disponível para remontar.', montagem_em_andamento_tente_em_instantes: 'Uma montagem está em andamento — tente de novo em alguns minutos.', enquadramento_invalido: 'Enquadramento inválido — use "Resetar" e tente de novo.' };
@@ -1684,6 +1693,12 @@ function ReelEnquadramentoEditor({ post, info, onMetrics, onClose }) {
                 ))}
                 <label style={{ display: 'flex', gap: 4, alignItems: 'center', fontSize: 11 }}>Outra <input type="color" value={bordaCor} onChange={e => setBordaCor(e.target.value)} /></label>
               </div>
+            </div>
+            <div style={{ borderTop: '1px solid var(--border)', paddingTop: 8, marginTop: 4, display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <div style={{ fontWeight: 700 }}>📝 Legenda do Instagram</div>
+              <div style={{ fontSize: 11, color: 'var(--t3)' }}>Em branco = legenda automática de sempre (gerada da matéria). Com texto aqui, é usado exatamente assim na publicação, sem regenerar.</div>
+              <textarea value={legenda} onChange={e => setLegenda(e.target.value)} rows={5} className="form-input" style={{ width: '100%', fontSize: 12, fontFamily: 'monospace', resize: 'vertical' }} placeholder="Deixe em branco para a legenda automática..." />
+              {legenda.trim() && <button type="button" className="btn btn-secondary btn-sm" style={{ ...btn, width: 'fit-content' }} disabled={!!salvando} onClick={restaurarLegenda}>📝 Restaurar legenda automática</button>}
             </div>
           </div>
           {(() => {
