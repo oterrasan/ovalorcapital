@@ -6,6 +6,33 @@
 
 ---
 
+## HANDOFF AUTOMAÇÃO/CAPTURA DE VÍDEO + LEGENDA DE REEL — 09/12/2026 (tarde)
+
+> Roberto, furioso, sem exemplo concreto dado (perguntei e ele respondeu "REVEJA TUDO, ISSO PRECISA ESTAR DECENTE"): *"mesmo eu pausando, o sistema continua capturando videos... ele nao acata meus comandos"* + *"quando eu tento editar alguma coisa, ele segue com aqueles erros que parecem sofrer um refresh e volta tudo ao padrao que a automacao montou"*. Confirmou nos 4 pontos possíveis (enquadramento do Reel, manchete, foto do Feed, legenda) via pergunta direta, mas sem exemplo real — revisão feita 100% por leitura de código, duas causas raiz CONFIRMADAS e corrigidas; as outras duas (foto do Feed, enquadramento do Reel) foram revisadas e o código **parece correto** (edições preservadas via `layout`/`headline`/`borda_cor`/`caption_override`, nunca regeneradas do zero), mas sem um `post_id` real reportado não há como confirmar 100% — se Roberto trouxer de novo, pedir o `post_id` ou print ANTES de qualquer fix novo.
+
+**Fix 1 — pausa manual não parava a captura de vídeo (PR #1045, mergeado, deploy confirmado):**
+- Causa raiz real: `handleLinkJobsPendentes` (`api/run_portal.js`) — endpoint que entrega jobs da fila de captura (robô TikTok, robô Instagram, links colados) pro runner do GitHub Actions baixar/montar — só respeitava a pausa noturna automática (`pausaNoturnaAtiva()`, 00h-06h BRT). Nenhum dos 3 botões manuais de pausa do admin (Interruptor Geral/`SISTEMA_LIGADO`, Captura de Reels/`REELS_CAPTURA_ENABLED`, Automação/`AUTOMATION`) bloqueava a entrega — jobs já na fila continuavam sendo capturados/montados durante o dia inteiro com qualquer um desses botões desligado.
+- Fix: `pausado = pausaNoturnaAtiva() || !(await automacaoAtiva()) || !(await reelsCapturaLigada())`. `automacaoAtiva()` já embute o Interruptor Geral. `reelsCapturaLigada()` foi **duplicada** em `api/run_portal.js` (mesma convenção do projeto — zero import cruzado com `api/manage.js`, onde já existia desde 19/11). Exceção de sempre mantida: link colado manualmente por Roberto (`origem:"manual"`) continua passando a qualquer hora.
+- Os 2 robôs de descoberta (`handleMetropolesTiktokRegistrar`, `handleInstagramRoboRegistrar`) também ganharam o check de `reelsCapturaLigada()`, que faltava neles (só tinham `automacaoAtiva()`).
+- **Se Roberto reclamar de novo que a captura não parou**: primeiro confirmar qual botão ele usou (Interruptor Geral? Captura de Reels? Automação?) e QUANDO (durante o dia ou de madrugada — a pausa noturna sempre funcionou). Checar se o job que continuou era `origem:"manual"` (link colado por ele mesmo — nesse caso é esperado, sempre passa, documentado desde 20/11/2026) ou automático (robô).
+
+**Fix 2 — legenda do Reel não existia como campo editável (PR #1047, mergeado, deploy confirmado):**
+- Causa raiz real: diferente do Feed (que tem `caption_override` desde a Fila do Feed), o Reel **nunca teve** essa opção — a legenda sempre era reconstruída do zero a partir da matéria (`_reelsLegenda` → `buildInstagramCaption`/`buildInstagramFirstComment`) a cada render, sem nenhuma forma de persistir uma edição manual. Não era um bug de "perde o que salvou" — a funcionalidade simplesmente não existia, apesar do comentário antigo em `api/manage.js` (linha ~2308, já corrigido) dizer explicitamente que Reel "não tem caption_override".
+- Fix: `handleReelsSetLayout` ganhou `caption_override`, mesmo contrato do `headline`/`borda_cor` (campo ausente no pedido = mantém o valor anterior; vazio/null = volta pra legenda automática). A criação do container na Meta (`handleReelsRenderJob`, chamada a `createReelContainerResumable`) agora usa `processing.caption_override` ao pé da letra quando presente, só cai pra `_reelsLegenda()` quando vazio.
+- Editor do admin (`ReelEnquadramentoEditor`, `public/admin/index.html`): novo campo "📝 Legenda do Instagram" (textarea), mesmo padrão visual já usado na Fila do Feed (`FeedAjusteEditor`), com botão "Restaurar legenda automática".
+- **Atenção:** editar SÓ a legenda ainda dispara remontagem completa do vídeo (mesmo comportamento já existente pra editar só a cor da borda) — `handleReelsSetLayout` sempre seta `status:"pending"` e dispara `_dispatchReelsWorkflowAgora`, sem distinguir "só mudou texto" de "mudou o vídeo". Não corrigido nesta sessão (fora do escopo do bug reportado) — se Roberto reclamar de espera desnecessária só pra trocar a legenda, é esse o ponto a otimizar.
+
+**Interruptor de publicação automática do Instagram — Roberto pediu, mas JÁ EXISTE:**
+- Pediu: *"coloque um botao que seja um interruptor pra eu ligar e desligar a publicacao automatica no instagram"*.
+- Já existe — só nunca foi apontado com clareza. Admin, tela "Automação Instagram": botão de pausa/retomada imediata do **Feed** (`togglePausaGeral` → `IG_AUTOMATION_ENABLED`) e botão separado pra **Reels** (`togglePausaReels` → `REELS_AUTOMATION_ENABLED`), além do Interruptor Geral (`toggleInterruptorGeral` → `SISTEMA_LIGADO`, para tudo: geração de conteúdo, feeds, Reels e captura de vídeo) e o botão dedicado de Captura de Reels (`REELS_CAPTURA_ENABLED`).
+- **Não duplicar isso.** Se Roberto disser que não encontrou o botão, apontar exatamente onde está (tela "Automação Instagram" do admin) antes de construir qualquer coisa nova. Só considerar unificar os 2 botões de publicação (Feed+Reels) num botão único se ele pedir explicitamente depois de ver os que já existem.
+
+**Pendências explícitas desta sessão:**
+- Se Roberto trouxer de novo o problema de "edição revertendo" pra foto do Feed ou enquadramento do Reel, **pedir um `post_id` real ou print** antes de tentar corrigir — revisão de código não achou bug nesses dois pontos, então um fix "no escuro" arrisca gastar tempo dele sem resolver o problema real.
+- Otimização de remontagem (editar só legenda/borda não devia re-baixar/re-renderizar o vídeo inteiro) — identificada, não corrigida, baixa prioridade até ele reclamar.
+
+---
+
 ## HANDOFF FEED IG — HALO DE LEGIBILIDADE + NITIDEZ DA FOTO — 09/12/2026
 
 > Continuação da sessão "fix template feed IG + remontagem em massa" (ver seção 15, sessão 09/12/2026, PR #1034/#1036/#1038). Roberto viu o resultado REAL publicado e reportou dois problemas novos sobre o mesmo template:
