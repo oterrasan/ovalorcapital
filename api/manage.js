@@ -228,6 +228,7 @@ export default async function handler(req, res) {
     if (action === "feed_aprovar") return handleFeedAprovar(req, res, body);
     if (action === "feed_rejeitar") return handleFeedRejeitar(req, res, body);
     if (action === "feed_remontar") return handleFeedRemontar(req, res, body);
+    if (action === "feed_listar_pendentes") return handleFeedListarPendentes(req, res, body);
     if (action === "feed_set_adjustments") return handleFeedSetAdjustments(req, res, body);
     if (action === "reels_regenerar_nao_publicados") return handleReelsRegenerarNaoPublicados(req, res, body);
     if (action === "reels_render_capa") return handleReelsRenderCapa(req, res, body);
@@ -2245,6 +2246,26 @@ async function _feedResolveAccount(post, settings) {
   }
   const { data } = await supabase.from("ig_accounts").select("*").eq("active", true).not("token", "is", null).limit(1);
   return data?.[0] || null;
+}
+
+// 09/12/2026 — Roberto pediu pra remontar em massa os posts da Fila do Feed
+// (template antigo, com caixa amarela). Utilitário read-only de apoio: lista
+// os ids dos posts com instagram_feed_template "ready" e ainda não aprovados
+// — mesmo filtro usado por FeedFilaAprovacao() no admin (sb client-side),
+// só que aqui do lado do servidor, pra poder ser chamado em lote de fora.
+async function handleFeedListarPendentes(req, res, body) {
+  if (!checkAdmin(req, body)) return res.status(401).json({ ok: false, error: "unauthorized" });
+  const { data, error } = await supabase
+    .from("posts").select("id,titulo,metrics")
+    .not("metrics->instagram_feed_template", "is", null)
+    .order("updated_at", { ascending: false })
+    .limit(400);
+  if (error) return res.status(200).json({ ok: false, error: error.message });
+  const ids = (data || [])
+    .map(p => ({ id: p.id, titulo: p.titulo, m: parseJsonMaybe(p.metrics, {}) }))
+    .filter(p => p.m?.instagram_feed_template?.status === "ready" && p.m?.instagram_feed_template?.aprovado !== true)
+    .map(p => ({ id: p.id, titulo: p.titulo }));
+  return res.status(200).json({ ok: true, count: ids.length, ids });
 }
 
 async function handleFeedRemontar(req, res, body) {
