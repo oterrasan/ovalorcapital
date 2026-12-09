@@ -75,7 +75,7 @@ const BUCKET = "post-images";
 const PREFIX = "instagram";
 const OVERLAY_PATH = new URL("../public/assets/ig-overlay-ovc-canva.png", import.meta.url);
 const HEADLINE_FONT_PATH = fileURLToPath(new URL("../public/assets/fonts/Inter-Variable.ttf", import.meta.url));
-const HEADLINE_VERSION = "canva-headline-v12-halo-forte-legibilidade";
+const HEADLINE_VERSION = "canva-headline-v13-foto-nitidez-unsharp";
 const HEADLINE_BOX = {
   y: px(705),
   width: px(780),
@@ -795,8 +795,22 @@ async function buildCroppedPhoto(source, width, height, crop) {
     const ch = Math.max(1, h - top - Math.round(h * (crop.b || 0)));
     pipeline = pipeline.extract({ left, top, width: cw, height: ch });
   }
+  // 09/12/2026 — Roberto, após o fix da moldura (foto a 95% do quadro):
+  // "Não é só isso. Está ruim de definição!!!!". Causa real: a foto agora
+  // ocupa uma área bem maior que antes (FRAME_CONTENT_INSET 108→65px),
+  // então qualquer foto de origem com resolução modesta precisa ser
+  // ampliada mais que antes pra cobrir o quadro — e o resize sozinho
+  // (mesmo com o kernel lanczos3 padrão do sharp, que já é o melhor pra
+  // upscale) sempre amolece um pouco a imagem numa ampliação. Os Reels já
+  // tratam exatamente esse mesmo problema há tempos (ver NITIDEZ/unsharp
+  // em scripts/render-instagram-reel.mjs, ffmpeg unsharp depois do scale
+  // lanczos) — aqui é o equivalente em sharp: unsharp mask leve logo após
+  // o resize, nunca antes (nitidez em cima de pixel já esticado, não do
+  // original, senão reforça ruído da imagem pequena em vez da definição
+  // real).
   return pipeline
     .resize(width, height, { fit: "cover", position: temCrop ? "centre" : sharp.strategy.attention })
+    .sharpen({ sigma: 1.1, m1: 0.5, m2: 1.4 })
     .png()
     .toBuffer();
 }
