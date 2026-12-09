@@ -75,7 +75,7 @@ const BUCKET = "post-images";
 const PREFIX = "instagram";
 const OVERLAY_PATH = new URL("../public/assets/ig-overlay-ovc-canva.png", import.meta.url);
 const HEADLINE_FONT_PATH = fileURLToPath(new URL("../public/assets/fonts/Inter-Variable.ttf", import.meta.url));
-const HEADLINE_VERSION = "canva-headline-v11-moldura-sem-caixa-foto-95pct";
+const HEADLINE_VERSION = "canva-headline-v12-halo-forte-legibilidade";
 const HEADLINE_BOX = {
   y: px(705),
   width: px(780),
@@ -438,9 +438,24 @@ async function buildMolduraHeadlineLayers(title) {
   // Sem caixa de fundo (Roberto, 09/12/2026): a legibilidade agora vem de
   // um halo escuro (silhueta preta da própria letra, borrada) desenhado
   // atrás do texto branco/vermelho — funciona sobre qualquer foto.
-  const haloBlur = Math.max(1, Math.round(fontSize * 0.14));
+  //
+  // 09/12/2026 (correção) — Roberto, ao ver publicado de verdade: "Mal da
+  // pra ler". Causa real: blur de só 14% do tamanho da fonte produzia um
+  // halo fino que, sobre áreas CLARAS da foto (pele, camisa branca), não
+  // dava contraste suficiente pro texto branco — halo ficava quase
+  // transparente ali. Fix: blur bem mais largo (35% da fonte, funde as
+  // letras numa faixa escura contínua atrás da linha inteira, não mais um
+  // contorno fino por letra) + o MESMO halo composto 3x empilhado (cada
+  // camada soma opacidade sobre a anterior) pra garantir preto quase
+  // sólido mesmo com blur largo diluindo o alfa. Ainda não é caixa (sem
+  // bordas retas, sem cor sólida de fundo igual à do board inteiro) — é
+  // puro efeito de fonte, exatamente o que Roberto pediu ("utilize algum
+  // efeito na fonte para que a manchete esteja legível sempre").
+  const haloBlur = Math.max(2, Math.round(fontSize * 0.35));
   const halo = await sharp(text).ensureAlpha().tint({ r: 0, g: 0, b: 0 }).blur(haloBlur).toBuffer();
   return [
+    { input: halo, left, top: textTop },
+    { input: halo, left, top: textTop },
     { input: halo, left, top: textTop },
     { input: text, left, top: textTop }
   ];

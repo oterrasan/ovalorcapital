@@ -2250,20 +2250,30 @@ async function _feedResolveAccount(post, settings) {
 
 // 09/12/2026 — Roberto pediu pra remontar em massa os posts da Fila do Feed
 // (template antigo, com caixa amarela). Utilitário read-only de apoio: lista
-// os ids dos posts com instagram_feed_template "ready" e ainda não aprovados
-// — mesmo filtro usado por FeedFilaAprovacao() no admin (sb client-side),
-// só que aqui do lado do servidor, pra poder ser chamado em lote de fora.
+// os ids dos posts com instagram_feed_template "ready" — mesmo filtro usado
+// por FeedFilaAprovacao() no admin (sb client-side), só que aqui do lado do
+// servidor, pra poder ser chamado em lote de fora.
+//
+// 09/12/2026 (correção, mesma sessão) — Roberto, após ver publicado de
+// verdade com a manchete ilegível: "aplique as correções urgentemente em
+// todos os posts que já estão aprovados na fila". Filtro original excluía
+// quem já tinha aprovado===true (só pegava "aguardando aprovação"). Agora
+// lista TODO post com template "ready" ainda não publicado no Instagram
+// (aprovado ou não) — handleFeedRemontar já bloqueia sozinho quem já foi
+// publicado/reservado (_jaPublicadoOuReservadoNoInstagram), então é seguro
+// incluir os aprovados aqui: remontar não republica nada, só regenera a
+// imagem e o template volta a "pending" até Roberto aprovar de novo.
 async function handleFeedListarPendentes(req, res, body) {
   if (!checkAdmin(req, body)) return res.status(401).json({ ok: false, error: "unauthorized" });
   const { data, error } = await supabase
-    .from("posts").select("id,titulo,metrics")
+    .from("posts").select("id,titulo,metrics,ig_id")
     .not("metrics->instagram_feed_template", "is", null)
     .order("updated_at", { ascending: false })
     .limit(400);
   if (error) return res.status(200).json({ ok: false, error: error.message });
   const ids = (data || [])
-    .map(p => ({ id: p.id, titulo: p.titulo, m: parseJsonMaybe(p.metrics, {}) }))
-    .filter(p => p.m?.instagram_feed_template?.status === "ready" && p.m?.instagram_feed_template?.aprovado !== true)
+    .map(p => ({ id: p.id, titulo: p.titulo, ig_id: p.ig_id, m: parseJsonMaybe(p.metrics, {}) }))
+    .filter(p => p.m?.instagram_feed_template?.status === "ready" && !_jaPublicadoOuReservadoNoInstagram({ ig_id: p.ig_id }, p.m))
     .map(p => ({ id: p.id, titulo: p.titulo }));
   return res.status(200).json({ ok: true, count: ids.length, ids });
 }
