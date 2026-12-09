@@ -477,6 +477,42 @@
           var banner = document.querySelector('.ovc-banner-slot');
           if(banner){ banner.innerHTML = renderBanner(p.categoria, p.subcategoria); banner.style.display = 'block'; }
 
+          // 09/12/2026 — Roberto reportou travamento/engasgo real ao rolar
+          // até o fim do artigo ("rodapé trava alguns milésimos de segundo").
+          // Causa raiz medida: as 4 chamadas abaixo rodavam em CASCATA (cada
+          // uma só começava depois da anterior terminar) — em serverless
+          // frio isso soma 1-3s de espera DEPOIS do artigo já estar na tela,
+          // exatamente onde ficam os blocos "Mais lidas"/"TV ao vivo"/"Você
+          // Pode Gostar", perto do fim da página. Quando o usuário já está
+          // rolando pra lá, o innerHTML tardio empurra o rodapé de repente —
+          // é esse o "trava e depois responde". Fix: disparar as 4 em
+          // paralelo (mesmo endpoint, mesma renderização — só o MOMENTO de
+          // iniciar o fetch mudou), e desacoplar "Você Pode Gostar" por
+          // completo da resposta de categoria=X&limit=60 (nunca precisou
+          // dela — o elemento #ovc-voce-pode-gostar já existe desde a linha
+          // acima, antes de qualquer fetch rodar).
+          var _fetchMaisLidas6 = fetch('/api/portal-posts?maisLidos=true&limit=6')
+            .then(function(r){ return r.json(); }).catch(function(){ return null; });
+          var _fetchConfig = fetch('/api/manage')
+            .then(function(r){ return r.json(); }).catch(function(){ return null; });
+          var _fetchMaisLidas20 = fetch('/api/portal-posts?maisLidos=true&limit=20')
+            .then(function(r){ return r.json(); }).catch(function(){ return null; });
+
+          _fetchMaisLidas20.then(function(d){
+            if(!d) return;
+            var outros = (d.posts||[]).filter(function(x){
+              return x.id !== p.id && x.categoria !== p.categoria;
+            }).slice(0,8);
+            var vpgEl = document.getElementById('ovc-voce-pode-gostar');
+            if(vpgEl && outros.length){
+              vpgEl.innerHTML = '<div style="margin-top:48px;">'
+                +'<h2 style="font-size:17px;font-weight:800;color:#0f172a;margin:0 0 18px;padding-bottom:10px;border-bottom:3px solid #f59e0b;">Você Pode Gostar</h2>'
+                +'<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:16px;">'
+                +outros.map(renderCardMedio).join('')
+                +'</div></div>';
+            }
+          });
+
           fetch('/api/portal-posts?categoria=' + encodeURIComponent(p.categoria) + '&limit=60')
             .then(function(r){ return r.json(); })
             .then(function(json){
@@ -518,26 +554,24 @@
                   + '<div id="ovc-mais-lidas-rail" style="margin-top:24px;"></div>'
                   + '<div id="ovc-tv-rail" style="margin-top:24px;"></div>';
 
-                fetch('/api/portal-posts?maisLidos=true&limit=6')
-                  .then(function(r){ return r.json(); })
-                  .then(function(d){
-                    var lidas = (d.posts || []).filter(function(x){ return x.id !== p.id; }).slice(0, 5);
-                    var mlEl = document.getElementById('ovc-mais-lidas-rail');
-                    if(mlEl && lidas.length){
-                      mlEl.innerHTML = railTitulo('Mais Lidas', '#e11d48') + lidas.map(renderCardRail).join('');
-                    }
-                  }).catch(function(){});
+                _fetchMaisLidas6.then(function(d){
+                  if(!d) return;
+                  var lidas = (d.posts || []).filter(function(x){ return x.id !== p.id; }).slice(0, 5);
+                  var mlEl = document.getElementById('ovc-mais-lidas-rail');
+                  if(mlEl && lidas.length){
+                    mlEl.innerHTML = railTitulo('Mais Lidas', '#e11d48') + lidas.map(renderCardRail).join('');
+                  }
+                });
 
-                fetch('/api/manage')
-                  .then(function(r){ return r.json(); })
-                  .then(function(cfg){
-                    var ytUrl = cfg.youtube_live_url;
-                    var tvEl = document.getElementById('ovc-tv-rail');
-                    if(tvEl && ytUrl){
-                      tvEl.innerHTML = '<div style="font-size:13px;font-weight:800;color:#0f172a;margin-bottom:8px;padding-bottom:8px;border-bottom:2px solid #e11d48;">OVC TV ao Vivo</div>'
-                        + '<div style="border-radius:8px;overflow:hidden;"><iframe width="100%" height="180" src="' + ytUrl + '" frameborder="0" allow="accelerometer;clipboard-write;encrypted-media;picture-in-picture" allowfullscreen loading="lazy" style="display:block;border-radius:8px;"></iframe></div>';
-                    }
-                  }).catch(function(){});
+                _fetchConfig.then(function(cfg){
+                  if(!cfg) return;
+                  var ytUrl = cfg.youtube_live_url;
+                  var tvEl = document.getElementById('ovc-tv-rail');
+                  if(tvEl && ytUrl){
+                    tvEl.innerHTML = '<div style="font-size:13px;font-weight:800;color:#0f172a;margin-bottom:8px;padding-bottom:8px;border-bottom:2px solid #e11d48;">OVC TV ao Vivo</div>'
+                      + '<div style="border-radius:8px;overflow:hidden;"><iframe width="100%" height="180" src="' + ytUrl + '" frameborder="0" allow="accelerometer;clipboard-write;encrypted-media;picture-in-picture" allowfullscreen loading="lazy" style="display:block;border-radius:8px;"></iframe></div>';
+                  }
+                });
               }
 
               var subcatPosts = p.subcategoria
@@ -565,21 +599,8 @@
                   +'</div></div>';
               }
 
-              fetch('/api/portal-posts?maisLidos=true&limit=20')
-                .then(function(r){ return r.json(); })
-                .then(function(d){
-                  var outros = (d.posts||[]).filter(function(x){
-                    return x.id !== p.id && x.categoria !== p.categoria;
-                  }).slice(0,8);
-                  var vpgEl = document.getElementById('ovc-voce-pode-gostar');
-                  if(vpgEl && outros.length){
-                    vpgEl.innerHTML = '<div style="margin-top:48px;">'
-                      +'<h2 style="font-size:17px;font-weight:800;color:#0f172a;margin:0 0 18px;padding-bottom:10px;border-bottom:3px solid #f59e0b;">Você Pode Gostar</h2>'
-                      +'<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:16px;">'
-                      +outros.map(renderCardMedio).join('')
-                      +'</div></div>';
-                  }
-                }).catch(function(){});
+              // "Você Pode Gostar" (#ovc-voce-pode-gostar) já é tratado
+              // acima, desacoplado deste fetch (ver comentário 09/12/2026).
 
               var outrasEl = document.getElementById('ovc-outras-cats');
               if(outrasEl){
