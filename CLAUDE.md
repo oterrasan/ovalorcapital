@@ -6,6 +6,25 @@
 
 ---
 
+## HANDOFF CHAVE MESTRA DE PUBLICAÇÃO AUTOMÁTICA + COLLAB — 10/12/2026
+
+> Roberto, bem direto, repetindo pela última vez e pedindo pra eu parar de questionar: *"O interruptor que eu pedi não existe... Eu quero uma chave visível para isso, para que eu possa liberar a publicação automática mediante a montagem automática e a publicação automática."* + *"eu não quero mais collab... tire a collab automática, tanto do Brasil On quanto do Valor Capital... Eu não quero mais receber collab de nenhum perfil, a não ser quando for vídeos, reels, ou então quando eu for o colunista. Você não fez isso."*
+
+**Chave mestra (PR #1050, mergeado, deploy confirmado):**
+- Os botões que eu tinha apontado antes (Feed/Reels individuais) não eram o que ele queria — ele quer UMA trava central, visível, que bloqueia publicação automática por completo até ele confiar no resultado da montagem, acima de qualquer outro toggle.
+- Nova config `IG_PUBLICACAO_AUTOMATICA_LIBERADA`, **fail-closed** (padrão = bloqueada — linha ausente no banco = bloqueado, nunca falha aberta). Helper `publicacaoAutomaticaLiberada()` em `api/manage.js`, exigido em AND dentro de `_igAutoConfig().enabled` (Feed) e `_reelsAutoConfig().enabled` (Reels) — enquanto estiver bloqueada, NADA publica sozinho, mesmo com `IG_AUTOMATION_ENABLED`/`REELS_AUTOMATION_ENABLED` ligados.
+- Painel novo, bem no topo da tela "Automação Instagram" do admin (antes até do Interruptor Geral): "🔐 Chave Mestra — Liberar Publicação Automática", com badge LIBERADA/BLOQUEADA e botão grande. Como nunca foi ligada, o estado real em produção após este deploy é **BLOQUEADA** — exatamente o comportamento que já existia (nada publicando sozinho), só que agora visível e explícito.
+- **Para Roberto liberar:** admin → Automação Instagram → primeiro painel do topo → "🔓 LIBERAR PUBLICAÇÃO AUTOMÁTICA".
+- Ações admin-protegidas novas (`ig_master_toggle`, `ig_collab_master_toggle`, ambas GET com `&pass=`) — só pra eu conseguir confirmar/ajustar o estado real em produção sem depender do navegador dele.
+
+**Collab automática (mesmo PR) — desativada em produção:**
+- Por código, a collab automática do FEED pro perfil pessoal dele (@oterrasan) já estava zerada desde 01/10 e 07/12/2026 (`collaboratorForFeedPost`/`collaboratorForSubject` retornam `null`). Reels só aceitam automaticamente pra ele em vídeo (`REEL_ONLY_AUTO_ACCEPT`), nunca em feed. Coluna pessoal (`collaboratorForColunista`) continua intocada — única exceção que ele mesmo pediu manter. Tudo isso é hardcoded, em tempo real, e **não depende** da config abaixo.
+- O que sobrava era o aceite automático POR POLLING (`IG_COLLAB_AUTO_ACCEPT_ENABLED`/`IG_COLLAB_AUTO_ACCEPT_POLICY`, cron `processar_collabs` a cada 10min em `instagram-auto.yml`) — convites recebidos por @souabetaferreira/@adriana.ferreirasp vindos de @ovalorcapital/@obrasilon. Esse mecanismo não sabe distinguir feed/reel/colunista (a API de convites da Meta não devolve isso).
+- **Ação tomada:** chamei `GET /api/manage?action=ig_collab_master_toggle&pass=...&on=0` em produção — confirmado `{"ok":true,"enabled":false}`. `IG_COLLAB_AUTO_ACCEPT_ENABLED` está `off` agora. Isso NÃO afeta Reels nem colunista (caminhos hardcoded, separados, continuam funcionando normalmente).
+- **Se Roberto perguntar de novo sobre collab:** o estado atual é desligado pra todo mundo, exceto Reels/colunista (hardcoded). Se ele quiser reativar pra Beta/Adriana especificamente, o painel "Aceitação automática de collabs" já existente no admin faz isso (checkbox + lista de contas).
+
+---
+
 ## HANDOFF AUTOMAÇÃO/CAPTURA DE VÍDEO + LEGENDA DE REEL — 09/12/2026 (tarde)
 
 > Roberto, furioso, sem exemplo concreto dado (perguntei e ele respondeu "REVEJA TUDO, ISSO PRECISA ESTAR DECENTE"): *"mesmo eu pausando, o sistema continua capturando videos... ele nao acata meus comandos"* + *"quando eu tento editar alguma coisa, ele segue com aqueles erros que parecem sofrer um refresh e volta tudo ao padrao que a automacao montou"*. Confirmou nos 4 pontos possíveis (enquadramento do Reel, manchete, foto do Feed, legenda) via pergunta direta, mas sem exemplo real — revisão feita 100% por leitura de código, duas causas raiz CONFIRMADAS e corrigidas; as outras duas (foto do Feed, enquadramento do Reel) foram revisadas e o código **parece correto** (edições preservadas via `layout`/`headline`/`borda_cor`/`caption_override`, nunca regeneradas do zero), mas sem um `post_id` real reportado não há como confirmar 100% — se Roberto trouxer de novo, pedir o `post_id` ou print ANTES de qualquer fix novo.
