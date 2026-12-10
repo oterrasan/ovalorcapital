@@ -217,7 +217,20 @@
     html += '<div class="ovc-pb-vital-wide">';
     html += '  <div>';
     html += '    <div class="ovc-pb-vital-label">Impostômetro 2026 (ao vivo)</div>';
-    html += '    <div class="ovc-pb-vital-val" data-pb-impostometro="1">' + fmtBig(impost) + '</div>';
+    // 10/12/2026 — Roberto reportou (print real) dois valores diferentes de
+    // Impostômetro na mesma página: o da faixa do topo (classe
+    // .ovc-impostometro-live, ticando ao vivo a cada segundo via
+    // ovcImpostometroTick() em site.js) e este aqui do Pulso BR, que vinha
+    // de live.impostometro — um snapshot congelado no instante em que
+    // /api/portal-posts?format=live-data foi buscado por último (cache de
+    // CDN de 120s, ou mais se a página ficou aberta). Mesma fórmula, valores
+    // diferentes só por timing. Fix: esta classe entra no MESMO seletor que
+    // o ticker do topo já usa (SEL = '#impostometro, .ovc-impostometro-live'
+    // em site.js) — o setInterval de 1s que já roda globalmente passa a
+    // sobrescrever este valor também, eliminando o segundo cálculo
+    // congelado. fmtBig(impost) só aparece por uma fração de segundo antes
+    // do primeiro tick corrigir.
+    html += '    <div class="ovc-pb-vital-val ovc-impostometro-live" data-pb-impostometro="1">' + fmtBig(impost) + '</div>';
     html += '  </div>';
     html += '  <div style="font-size:9px;color:#8a7c50;text-align:right;">arrecadação<br>desde 01/jan</div>';
     html += '</div>';

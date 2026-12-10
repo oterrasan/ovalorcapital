@@ -143,7 +143,7 @@ function buildFooter(){
     <a href="/privacidade/" style="color:rgba(255,255,255,.45);text-decoration:none">Privacidade</a>
     <a href="/cookies/" style="color:rgba(255,255,255,.45);text-decoration:none">Cookies</a>
   </span>
-  <span style="display:block;font-size:.76em;opacity:.45;margin-top:12px;line-height:1.6">O conteúdo tem caráter informativo e jornalístico. Não constitui recomendação de investimento. Redação OVC utiliza Inteligência Artificial supervisionada. Responsável editorial: <strong style="opacity:.8">Roberto Cesar Terrasan</strong>.</span>
+  <span style="display:block;font-size:.76em;opacity:.45;margin-top:12px;line-height:1.6">Conteúdo informativo e jornalístico; não constitui recomendação de investimento. Reprodução permitida mediante citação da fonte. Produção de jornalistas, com apoio pontual de ferramentas digitais na apuração. Responsável editorial: <strong style="opacity:.8">Roberto Cesar Terrasan</strong>.</span>
 </div>
 </footer>`;
 }
