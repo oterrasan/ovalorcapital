@@ -6,6 +6,38 @@
 
 ---
 
+## HANDOFF AUDITORIA HOMEPAGE (AGENTE EXTERNO DE ROBERTO) — 10/12/2026
+
+> Roberto, furioso, repassou uma conversa que teve com um agente externo que auditou a homepage: *"Ao finalizar tudo isso, leia com atenção esta conversa que tive agora com meu agente. Estou profundamente irritado com o que ele me passou. Leia, leia e corrija tudo !!!!"* — colou uma tabela com 6-7 problemas. Três eram bugs reais de código, confirmados por leitura (não só pelo relato do agente dele) e corrigidos nesta sessão (PR #1053, mergeado via squash, commit `536a0e3`). Os outros dois são decisão editorial, não bug — documentados como tal, não corrigidos.
+
+**1. Bloco "Indicadores em foco" do rodapé mostrando valores DIFERENTES do bloco Pulso BR, na mesma página — CORRIGIDO:**
+- Causa real: `public/{categoria}/index.html` é servido estático pelo CDN (nunca passa por SSR) — 193 arquivos tinham um bloco `<div class="footer-indicadores">` **byte-idêntico** com `selic 10,50%`, `ipca 4,32%`, `cdI 13,65%`, `dólar R$ 5,18`, `ibov 128.450` hardcoded no HTML, sem NENHUMA linha de JS escrevendo nele. Enquanto isso, o bloco "Pulso BR" (mesma página, poucos blocos de distância) é genuinamente ao vivo, puxando de `/api/portal-posts?format=live-data` — daí os dois números diferentes que o agente de Roberto viu.
+- Fix: `public/js/site.js` → `_applyLiveData(live)` ganhou `selic`/`ipca` desestruturados do `live` e um bloco novo que escreve os valores reais (via `document.querySelectorAll('[data-footer-ind="..."]')`) usando o MESMO fetch que já populava o ticker do header — zero chamada de API nova. Os 193 arquivos HTML ganharam `data-footer-ind="selic|ipca|dolar|ibov"` nos spans de valor via script Python (replace de bloco idêntico, confirmado 193/193 antes e depois).
+- **O chip "cdI" foi REMOVIDO, não corrigido com um número.** Não existe nenhuma fonte de CDI ao vivo integrada no endpoint `live-data` (só Selic/IPCA via BCB SGS, câmbio via BCB PTAX, IBOV via brapi.dev). Tentei confirmar a série BCB SGS correta do CDI pra adicionar — `api.bcb.gov.br` está bloqueado pela política de rede deste ambiente (`connect_rejected`). Por regra permanente deste projeto (nunca chutar/inventar número), o chip saiu do rodapé em vez de ganhar um valor não verificado. **Se Roberto quiser o CDI de volta:** precisa de uma sessão com acesso à API do BCB (ou ele confirma a série SGS certa) pra integrar de verdade em `handleLiveData()` (`api/portal-posts.js`).
+
+**2. Dois valores diferentes de Impostômetro na mesma página — CORRIGIDO:**
+- Causa real: MESMA fórmula (`Math.floor((Date.now()-start)/1000) * 114155`, desde 1º jan 00h BRT) calculada em DOIS lugares: client-side em `ovcImpostometroTick()` (`site.js`, ticando a cada 1s via `setInterval`, seletor `#impostometro, .ovc-impostometro-live` — sempre em tempo real) e server-side em `impostometro()` (`api/portal-posts.js`), cujo resultado (`live.impostometro`) é renderizado UMA VEZ pelo widget Pulso BR (`ovc-pulso-br.js`) a cada vez que o HTML do widget é reconstruído (poll de 60s) — um snapshot congelado do instante do fetch, sujeito ainda ao cache de CDN de 120s do endpoint.
+- Fix: `public/js/ovc-pulso-br.js` — o `<div data-pb-impostometro="1">` ganhou a classe `ovc-impostometro-live`, entrando no MESMO seletor que o ticker global já usa. Não foi criado nenhum mecanismo novo — o `setInterval` de 1s que já roda globalmente desde `site.js` passa a sobrescrever esse elemento também, assim que ele existe no DOM.
+
+**3. Frase do rodapé institucional sobre uso de IA — CORRIGIDA:**
+- Frase antiga: *"Redação OVC utiliza Inteligência Artificial supervisionada por equipe editorial."* — dava a entender que a redação é operada por IA (é o que o agente externo de Roberto também apontou). Existia em exatamente 2 lugares (confirmado via grep no projeto inteiro, não um chute): `public/js/newsletter-bar.js` (injeta no rodapé de toda página via JS) e `api/landing.js` (`buildFooter()`, só landing pages).
+- Texto novo (aprovado por Roberto — é literalmente o texto que o próprio agente externo dele sugeriu, colado na conversa que ele repassou): *"Conteúdo informativo e jornalístico; não constitui recomendação de investimento. Reprodução permitida mediante citação da fonte. Produção de jornalistas, com apoio pontual de ferramentas digitais na apuração."* — aplicado nos 2 lugares, mantendo a linha "Responsável editorial: Roberto Cesar Terrasan" que já existia ao lado.
+- Checado e confirmado SEM conflito: `public/js/materia-page.js` tem um disclaimer parecido mas DIFERENTE (sobre correções/precisão, zero menção a IA) — não precisou de edição. `api/institutional.js` (Política Editorial) não faz nenhuma alegação sobre IA que pudesse contradizer o texto novo — também não precisou de edição.
+
+**4. "Mistura de pautas" (Tributos/FIIs ao lado de Esportes/Giro no menu e Mais Lidas) — NÃO é bug, não corrigido:**
+- O agente externo de Roberto reportou isso como problema, mas é decisão editorial normal de portal de notícias generalista (nav única listando todas as categorias lado a lado, como G1/UOL/Valor Econômico) — não um erro de código. Se Roberto quiser separar em seções/abas distintas (ex: "Economia" vs "Esportes" em menus visualmente distintos), é um redesenho de navegação que precisa de decisão dele antes — não assumir e implementar sozinho.
+
+**5. "Tese" do cabeçalho e confusão de marca com "Valor Capital Group"/"Valor Econômico" — informativo, nada a corrigir:**
+- O próprio agente externo de Roberto já esclareceu na conversa que a confusão de marca era pattern-matching pelo nome, não algo escrito no site. Nenhuma ação necessária.
+
+**Verificações feitas antes do merge:**
+- `node --check` em todos os `.js`/`api/*.js` tocados (`site.js`, `ovc-pulso-br.js`, `newsletter-bar.js`, `landing.js`) — OK.
+- `public/index.html`: 798 linhas (≥700, Regra Zero-E respeitada), começa com `<!DOCTYPE html>`, diff isolado de 12 linhas só no bloco de indicadores.
+- Confirmado 193/193 arquivos com o bloco antigo substituído, 0 chips "cdI" remanescentes em todo `public/`.
+- PR #1053, CI "Verificar arquivos críticos" verde, squash-merge feito pelo Claude (commit `536a0e3`), Deploy Production confirmado.
+
+---
+
 ## HANDOFF CHAVE MESTRA DE PUBLICAÇÃO AUTOMÁTICA + COLLAB — 10/12/2026
 
 > Roberto, bem direto, repetindo pela última vez e pedindo pra eu parar de questionar: *"O interruptor que eu pedi não existe... Eu quero uma chave visível para isso, para que eu possa liberar a publicação automática mediante a montagem automática e a publicação automática."* + *"eu não quero mais collab... tire a collab automática, tanto do Brasil On quanto do Valor Capital... Eu não quero mais receber collab de nenhum perfil, a não ser quando for vídeos, reels, ou então quando eu for o colunista. Você não fez isso."*
