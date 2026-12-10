@@ -91,9 +91,17 @@
         var disc = document.createElement('div');
         disc.className = 'footer-disclaimer';
         disc.style.cssText = 'font-size:.76rem;color:#999;margin-top:12px;line-height:1.6;text-align:center;padding-top:10px;border-top:1px solid #222;';
-        disc.innerHTML = 'O conteúdo publicado tem caráter informativo e jornalístico. Não constitui recomendação de investimento. '
+        // 10/12/2026 — Roberto, furioso, repassou auditoria de um agente externo sobre
+        // a frase antiga ("Redação OVC utiliza Inteligência Artificial supervisionada
+        // por equipe editorial"): dá a entender que a redação é operada por IA, quando
+        // o uso real é apoio pontual de ferramentas digitais na apuração/consolidação
+        // de dados, feito por jornalistas. Texto novo aprovado por Roberto (igual ao
+        // sugerido pelo agente dele, citado nesta sessão), trocado aqui E em
+        // api/landing.js (landing pages) — os 2 únicos lugares onde essa frase existe
+        // no projeto.
+        disc.innerHTML = 'Conteúdo informativo e jornalístico; não constitui recomendação de investimento. '
           + 'Reprodução permitida mediante citação da fonte. '
-          + 'Redação OVC utiliza Inteligência Artificial supervisionada por equipe editorial. '
+          + 'Produção de jornalistas, com apoio pontual de ferramentas digitais na apuração. '
           + 'Responsável editorial: <strong>Roberto Cesar Terrasan</strong>.';
         bottom.appendChild(disc);
       }

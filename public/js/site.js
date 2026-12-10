@@ -148,6 +148,8 @@ window.OVC = {
       const ibov  = live.ibov?.valor  || live.indices?.ibov  || 0;
       const nasdaq= live.nasdaq?.valor|| live.indices?.nasdaq || 0;
       const dow   = live.dow?.valor   || 0;
+      const selic = live.selic?.valor || 0;
+      const ipca  = live.ipca?.valor  || 0;
       // Impostômetro NÃO usa dado da API — é 100% calculado localmente por ovcImpostometroTick()
       // (ver IIFE no final do arquivo). Escrever aqui causava zeragem intermitente quando a
       // API falhava ou demorava a responder (ver CLAUDE.md, sessão 29/07/2026).
@@ -202,6 +204,33 @@ window.OVC = {
           changeEl.textContent = (v >= 0 ? '+' : '') + v.toFixed(2).replace('.', ',') + '%';
           changeEl.className = 'ticker-change ' + (v >= 0 ? 'up' : 'down');
         }
+      });
+
+      // 10/12/2026 — Roberto (print real de produção): o bloco "Indicadores em
+      // foco" do rodapé mostrava selic 10,50%/ipca 4,32%/dólar R$ 5,18
+      // (texto FIXO, baked direto em 193 arquivos HTML estáticos, nunca
+      // atualizado desde que foi escrito) enquanto o bloco Pulso BR, ao lado,
+      // mostrava os valores reais ao vivo (13,75%/4,63%/R$ 5,693) — o mesmo
+      // site mostrando dois números diferentes pro mesmo indicador, a
+      // poucos blocos de distância. Fix: os 193 arquivos ganharam
+      // data-footer-ind="selic|ipca|dolar|ibov" nos spans de valor (script
+      // de replace, ver sessão) — esta rotina (já roda em toda página via
+      // hydrateHeaderFooter) agora também escreve o valor real ali, mesmo
+      // fetch de live-data já em uso pelo resto da página, sem chamada
+      // extra. O chip "cdI" (13,65%, também fixo) foi removido do HTML —
+      // não existe fonte ao vivo de CDI já integrada neste endpoint, e
+      // nunca se inventa número (mesma regra de sempre deste projeto);
+      // sem vazar número velho por falta de honestidade sobre o que não
+      // está realmente plugado.
+      const footerMap = {
+        selic: selic ? `${Number(selic).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2})}%` : null,
+        ipca:  ipca  ? `${Number(ipca).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2})}%` : null,
+        dolar: usd   ? fmtBrl(usd) : null,
+        ibov:  ibov  ? Number(ibov).toLocaleString('pt-BR',{maximumFractionDigits:0}) : null
+      };
+      Object.keys(footerMap).forEach(key => {
+        if (!footerMap[key]) return;
+        document.querySelectorAll(`[data-footer-ind="${key}"]`).forEach(el => { el.textContent = footerMap[key]; });
       });
     } catch (error) {
       console.error('live-data apply error:', error);
