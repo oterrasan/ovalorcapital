@@ -5020,6 +5020,18 @@ function AutomacaoInstagram() {
   const [sistemaLigado,setSistemaLigado] = useState(true);
   const [pausandoSistema,setPausandoSistema] = useState(false);
   const [pausaSistemaMsg,setPausaSistemaMsg] = useState('');
+  // 10/12/2026 — Roberto: "o sistema está preparado para não publicar
+  // automaticamente. Justamente eu pedi para você fazer isso, travar a
+  // publicação automática... Eu quero uma chave visível para isso, para
+  // que eu possa liberar a publicação automática mediante a montagem
+  // automática e a publicação automática." Chave MESTRA, fail-closed
+  // (default false — bloqueada — até o primeiro load confirmar 'on' no
+  // banco), que o backend (api/manage.js, publicacaoAutomaticaLiberada())
+  // exige em AND com os toggles de Feed/Reels abaixo — enquanto estiver
+  // fechada, NADA publica sozinho, mesmo com Feed/Reels "ligados".
+  const [masterLiberada,setMasterLiberada] = useState(false);
+  const [pausandoMaster,setPausandoMaster] = useState(false);
+  const [masterMsg,setMasterMsg] = useState('');
   const [cfg,setCfg] = useState({enabled:true,interval:15,dailyLimit:0,categories:CATEGORIAS.map(c=>c[0]),lastRun:0});
   const [reelsEnabled,setReelsEnabled] = useState(true);
   const [pausandoReels,setPausandoReels] = useState(false);
@@ -5068,7 +5080,7 @@ function AutomacaoInstagram() {
     setLoading(true);
     const start=brtStart();
     const [c,p,l,a,ia]=await Promise.all([
-      sb.from('config').select('key,value,updated_at').in('key',['SISTEMA_LIGADO','IG_AUTOMATION_ENABLED','IG_AUTOMATION_INTERVAL','IG_AUTOMATION_DAILY_LIMIT','IG_AUTOMATION_CATEGORIES','IG_AUTOMATION_LAST_RUN','REELS_AUTOMATION_ENABLED','REELS_CAPTURA_ENABLED','IG_COLLAB_AUTO_ACCEPT_ENABLED','IG_COLLAB_AUTO_ACCEPT_POLICY','IG_PUBLICADOR_FEED']).order('updated_at',{ascending:false}),
+      sb.from('config').select('key,value,updated_at').in('key',['SISTEMA_LIGADO','IG_PUBLICACAO_AUTOMATICA_LIBERADA','IG_AUTOMATION_ENABLED','IG_AUTOMATION_INTERVAL','IG_AUTOMATION_DAILY_LIMIT','IG_AUTOMATION_CATEGORIES','IG_AUTOMATION_LAST_RUN','REELS_AUTOMATION_ENABLED','REELS_CAPTURA_ENABLED','IG_COLLAB_AUTO_ACCEPT_ENABLED','IG_COLLAB_AUTO_ACCEPT_POLICY','IG_PUBLICADOR_FEED']).order('updated_at',{ascending:false}),
       sb.from('posts').select('id,titulo,user_tags,ig_id,updated_at,metrics,error_msg').gte('updated_at',start).order('updated_at',{ascending:false}).limit(200),
       sb.from('logs').select('level,message,created_at').gte('created_at',start).or('message.ilike.%[ig-auto]%,message.ilike.%[ig-collab]%').order('created_at',{ascending:false}).limit(100),
       sb.from('ig_accounts').select('username,active,token,ig_user_id').eq('active',true).eq('username','ovalorcapital').limit(1).maybeSingle(),
@@ -5076,6 +5088,7 @@ function AutomacaoInstagram() {
     ]);
     const latest={}; (c.data||[]).forEach(row=>{if(!(row.key in latest))latest[row.key]=row.value;});
     setSistemaLigado(latest.SISTEMA_LIGADO!=='off');
+    setMasterLiberada(latest.IG_PUBLICACAO_AUTOMATICA_LIBERADA==='on');
     let cats=CATEGORIAS.map(x=>x[0]); try{const parsed=JSON.parse(latest.IG_AUTOMATION_CATEGORIES||'[]');if(Array.isArray(parsed)&&parsed.length)cats=parsed;}catch{}
     setCfg({enabled:latest.IG_AUTOMATION_ENABLED!=='off',interval:Number(latest.IG_AUTOMATION_INTERVAL||15),dailyLimit:Number(latest.IG_AUTOMATION_DAILY_LIMIT??0),categories:cats,lastRun:Number(latest.IG_AUTOMATION_LAST_RUN||0)});
     setReelsEnabled(latest.REELS_AUTOMATION_ENABLED==='on');
@@ -5115,6 +5128,22 @@ function AutomacaoInstagram() {
   // api/run_portal.js/brasilon/api/manage.js), então desligar aqui para
   // tudo de verdade sem precisar zerar as outras, e religar aqui volta
   // cada canal pro estado em que já estava configurado antes.
+  // 10/12/2026 — Chave Mestra: grava SÓ IG_PUBLICACAO_AUTOMATICA_LIBERADA.
+  // Diferente do Interruptor Geral (para tudo: geração de conteúdo
+  // incluída) — esta chave é especificamente "eu confio no resultado da
+  // montagem automática e libero ela publicar sozinha", sem afetar
+  // geração de matéria, captura de Reels ou os toggles de Feed/Reels em
+  // si (que continuam valendo como pausa/retomada normal POR CIMA desta).
+  const toggleMasterLiberada = async () => {
+    setPausandoMaster(true); setMasterMsg('');
+    try {
+      const next = !masterLiberada;
+      await setConfig('IG_PUBLICACAO_AUTOMATICA_LIBERADA', next ? 'on' : 'off');
+      setMasterLiberada(next);
+      setMasterMsg(next ? 'Publicação automática LIBERADA — Feed e Reels agora publicam sozinhos conforme os toggles abaixo.' : 'Publicação automática BLOQUEADA — nada publica sozinho, mesmo com Feed/Reels ligados abaixo.');
+    } catch(e) { setMasterMsg('Erro ao liberar/bloquear: '+e.message); }
+    finally { setPausandoMaster(false); }
+  };
   const toggleInterruptorGeral = async () => {
     setPausandoSistema(true); setPausaSistemaMsg('');
     try {
@@ -5209,6 +5238,17 @@ function AutomacaoInstagram() {
   return <div>
     <div className="page-header"><div className="page-title">Automação do Instagram</div><div className="page-sub">Feed (posts de imagem) e Reels (vídeo) do O Valor Capital</div></div>
     <div className="page-body">
+      <div style={{border:'4px solid '+(masterLiberada?'var(--green)':'#f59e0b'),borderRadius:14,padding:22,marginBottom:22,background:'var(--card)',display:'flex',flexDirection:'column',gap:12,boxShadow:masterLiberada?'none':'0 0 0 3px rgba(245,158,11,0.15)'}}>
+        <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',flexWrap:'wrap',gap:10}}>
+          <div>
+            <div style={{fontSize:21,fontWeight:900}}>🔐 Chave Mestra — Liberar Publicação Automática</div>
+            <div style={{fontSize:13,color:'var(--t2)',marginTop:4,maxWidth:560}}>Enquanto esta chave estiver <strong>BLOQUEADA</strong>, nenhum post de Feed ou Reel sai sozinho — mesmo que os toggles de Feed/Reels mais abaixo estejam "ligados". Use isso pra travar a publicação automática até você confiar na montagem/layout, e libere quando estiver pronto.</div>
+          </div>
+          <span className={`badge ${masterLiberada?'badge-green':'badge-red'}`} style={{fontSize:14,padding:'6px 14px'}}>{masterLiberada?'LIBERADA':'BLOQUEADA'}</span>
+        </div>
+        <button onClick={toggleMasterLiberada} disabled={pausandoMaster} style={{...botaoPausa(masterLiberada,pausandoMaster),fontSize:17,padding:'18px 20px',background:pausandoMaster?undefined:(masterLiberada?'var(--red)':'#f59e0b')}}>{pausandoMaster?'Aplicando...':(masterLiberada?'🔒 BLOQUEAR PUBLICAÇÃO AUTOMÁTICA':'🔓 LIBERAR PUBLICAÇÃO AUTOMÁTICA')}</button>
+        {masterMsg && <div style={{fontSize:13,fontWeight:700,color:masterMsg.startsWith('Erro')?'var(--red)':(masterLiberada?'var(--green)':'#f59e0b')}}>{masterMsg}</div>}
+      </div>
       <div style={{border:'3px solid '+(sistemaLigado?'var(--green)':'var(--red)'),borderRadius:14,padding:22,marginBottom:22,background:'var(--card)',display:'flex',flexDirection:'column',gap:12}}>
         <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',flexWrap:'wrap',gap:10}}>
           <div>

@@ -103,6 +103,34 @@ async function reelsCapturaLigada() {
   } catch (_) { return true; }
 }
 
+// 10/12/2026 — Roberto: "o sistema está preparado para não publicar
+// automaticamente. Justamente eu pedi para você fazer isso, travar a
+// publicação automática, porque o layout não estava decente. E eu não
+// posso confiar nisso. Por isso que existe essa trava... Eu quero uma
+// chave visível para isso, para que eu possa liberar a publicação
+// automática mediante a montagem automática e a publicação automática."
+// Antes deste pedido, o bloqueio real da publicação automática dependia
+// de combinar IG_AUTOMATION_ENABLED/REELS_AUTOMATION_ENABLED (controles
+// POR CANAL, pensados pra pausar/retomar, não pra sinalizar "ainda não
+// confio nisso") com o Interruptor Geral (que para o sistema INTEIRO —
+// geração de conteúdo incluída — amplo demais só pra isto). Chave NOVA,
+// única, fail-closed por padrão (linha ausente = bloqueado, igual
+// sistemaGeralLigado() — nunca "falha aberta" num botão cuja função é
+// justamente impedir publicação até Roberto confiar no resultado): some
+// em AND com os dois toggles de publicação já existentes (Feed e Reels,
+// ver _igAutoConfig/_reelsAutoConfig abaixo) — qualquer um dos dois
+// continua funcionando como pausa/retomada normal POR CIMA desta chave,
+// mas enquanto ela estiver fechada, NADA publica automaticamente, mesmo
+// que os outros dois estejam "on". Botão visível correspondente: admin,
+// topo da tela "Automação Instagram", "🔐 Chave Mestra de Publicação
+// Automática" (ver public/admin/index.html).
+async function publicacaoAutomaticaLiberada() {
+  try {
+    const { data } = await supabase.from("config").select("value").eq("key", "IG_PUBLICACAO_AUTOMATICA_LIBERADA").limit(1);
+    return !!(data && data[0] && data[0].value === "on");
+  } catch (_) { return false; }
+}
+
 const VENDOR_JS = {
   react: "https://unpkg.com/react@18/umd/react.production.min.js",
   "react-dom": "https://unpkg.com/react-dom@18/umd/react-dom.production.min.js",
@@ -162,6 +190,8 @@ export default async function handler(req, res) {
       if (action === "nota_luto_toggle") return handleNotaLutoToggle(req, res);
       if (action === "interruptor_status") return handleInterruptorStatus(req, res);
       if (action === "interruptor_toggle") return handleInterruptorToggle(req, res);
+      if (action === "ig_master_toggle") return handleIgMasterToggle(req, res);
+      if (action === "ig_collab_master_toggle") return handleIgCollabMasterToggle(req, res);
       if (action === "banners") return handleBanners(req, res);
       if (action === "list_posts_colunista") return handleListPostsColunista(req, res);
       if (action === "get_colunista_upload_key") return handleGetColunistaUploadKey(req, res);
@@ -1311,7 +1341,11 @@ async function _igAutoConfig() {
   const interval = Number(latest.IG_AUTOMATION_INTERVAL || 15);
   const dailyLimit = Number(latest.IG_AUTOMATION_DAILY_LIMIT ?? IG_AUTO_LIMITE_DIARIO);
   return {
-    enabled: latest.IG_AUTOMATION_ENABLED !== "off" && (await sistemaGeralLigado()),
+    // 10/12/2026 — + chave mestra visível (publicacaoAutomaticaLiberada,
+    // ver comentário na definição acima) — Roberto precisa liberá-la
+    // explicitamente no admin antes que o feed publique sozinho, mesmo
+    // com este toggle "on".
+    enabled: latest.IG_AUTOMATION_ENABLED !== "off" && (await sistemaGeralLigado()) && (await publicacaoAutomaticaLiberada()),
     interval: Number.isFinite(interval) ? Math.max(15, interval) : 15,
     dailyLimit: Number.isFinite(dailyLimit) ? Math.max(0, Math.floor(dailyLimit)) : IG_AUTO_LIMITE_DIARIO,
     categories: new Set(categories),
@@ -3600,7 +3634,9 @@ async function _reelsAutoConfig() {
     // Fail-closed: preparar o vídeo continua automático, mas publicar só
     // acontece depois de Roberto ligar explicitamente no Admin.
     // 14/11/2026 — + Interruptor Geral (sistemaGeralLigado()).
-    enabled: latest.REELS_AUTOMATION_ENABLED === "on" && (await sistemaGeralLigado()),
+    // 10/12/2026 — + chave mestra visível (publicacaoAutomaticaLiberada,
+    // ver comentário na definição). Mesma lógica do Feed acima.
+    enabled: latest.REELS_AUTOMATION_ENABLED === "on" && (await sistemaGeralLigado()) && (await publicacaoAutomaticaLiberada()),
     lastRun: Number(latest.REELS_AUTOMATION_LAST_RUN || 0)
   };
 }
@@ -5151,6 +5187,51 @@ async function handleInterruptorToggle(req, res) {
     if (link) rows.push({ key: prefix + "LINK", value: link, updated_at: new Date().toISOString() });
     await salvarConfigRowsSafe(rows);
     return res.status(200).json({ ok: true, slot: parsed.tipo + "__" + parsed.categoria, ativa: on });
+  } catch (e) {
+    return res.status(500).json({ ok: false, error: e?.message || String(e) });
+  }
+}
+
+// 10/12/2026 — par de ações server-side pra flipar as duas chaves do
+// pedido de Roberto sem depender só do painel do admin (ver
+// publicacaoAutomaticaLiberada() e o comentário no topo deste arquivo).
+// GET, protegido por ADMIN_PASS (mesmo padrão de handleInterruptorToggle
+// acima) — permite confirmar/ajustar o estado real em produção.
+async function handleIgMasterToggle(req, res) {
+  const pass = String(req.query.pass || "");
+  if (pass !== ADMIN_PASS) return res.status(403).json({ ok: false, error: "forbidden" });
+  const on = String(req.query.on || "") === "1";
+  try {
+    await _igAutoSetConfig("IG_PUBLICACAO_AUTOMATICA_LIBERADA", on ? "on" : "off");
+    return res.status(200).json({ ok: true, liberada: on });
+  } catch (e) {
+    return res.status(500).json({ ok: false, error: e?.message || String(e) });
+  }
+}
+
+// 07/12/2026/10/12/2026 — Roberto: "eu não quero mais collab... tire a
+// collab automática, tanto do Brasil On quanto do Valor Capital, do meu
+// perfil... Eu não quero mais receber collab de nenhum perfil, a não ser
+// quando for vídeos, reels, ou então quando eu for o colunista." O aceite
+// AUTOMÁTICO de convite de collab recebido (polling, handleIgCollabAutoProcess,
+// IG_COLLAB_AUTO_ACCEPT_ENABLED) é cego a feed/reel/colunista — a API de
+// convites da Meta (getCollaborationInvites) não devolve isso (ver
+// comentário em core/instagram.js) — então é a peça que sobrava fora do
+// que ele já pediu e que FOI corrigido em código (feed: collaboratorForFeedPost/
+// collaboratorForSubject já retornam null desde 01/10 e 07/12; Reels e
+// coluna pessoal usam aceite em TEMPO REAL, hardcoded em
+// NEVER_AUTO_ACCEPT/REEL_ONLY_AUTO_ACCEPT/collaboratorForColunista em
+// core/instagram.js — nenhum dos dois depende desta chave e nenhum dos
+// dois é afetado por desligá-la). Desligar esta chave para TUDO (Beta,
+// Adriana, qualquer conta futura) fecha o único buraco que sobrava, sem
+// tocar em Reels nem em colunista.
+async function handleIgCollabMasterToggle(req, res) {
+  const pass = String(req.query.pass || "");
+  if (pass !== ADMIN_PASS) return res.status(403).json({ ok: false, error: "forbidden" });
+  const on = String(req.query.on || "") === "1";
+  try {
+    await _igAutoSetConfig("IG_COLLAB_AUTO_ACCEPT_ENABLED", on ? "on" : "off");
+    return res.status(200).json({ ok: true, enabled: on });
   } catch (e) {
     return res.status(500).json({ ok: false, error: e?.message || String(e) });
   }
