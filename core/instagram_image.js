@@ -75,7 +75,7 @@ const BUCKET = "post-images";
 const PREFIX = "instagram";
 const OVERLAY_PATH = new URL("../public/assets/ig-overlay-ovc-canva.png", import.meta.url);
 const HEADLINE_FONT_PATH = fileURLToPath(new URL("../public/assets/fonts/Inter-Variable.ttf", import.meta.url));
-const HEADLINE_VERSION = "canva-headline-v13-foto-nitidez-unsharp";
+const HEADLINE_VERSION = "canva-headline-v14-caixa-branca-texto-preto";
 const HEADLINE_BOX = {
   y: px(705),
   width: px(780),
@@ -326,13 +326,27 @@ const MOLDURA_YELLOW = "#F7FA14"; // mantida só pro estilo "moldura" opcional d
 // sem customização manual — a imensa maioria da fila) não desenha mais
 // nenhuma caixa: texto solto sobre a foto, menor, ancorado perto do fim do
 // quadro em vez do meio (onde cobria rosto).
+//
+// 14/12/2026 — Roberto, com 2 prints comparando o feed real publicado
+// (halo escuro só, texto branco/vermelho quase ilegível sobre fundo claro)
+// contra a referência que ele quer ("ninguem consegue ler isso... É ASSIM
+// QUE O SISTEMA DEVE MONTAR TUDO NO FEED DO OVC"): referência mostra caixa
+// BRANCA sólida, cantos arredondados, texto preto em negrito com UMA
+// palavra em destaque vermelho — não mais halo. Revertido o espírito do
+// pedido de 09/12 (que tirou a caixa) porque o halo nunca deu contraste
+// suficiente sobre fotos claras, mesmo depois do reforço de blur daquele
+// dia — a própria foto de referência de Roberto é um caso assim. `bottomAnchor`
+// agora é o fundo da CAIXA (antes era o fundo do bloco de texto solto).
 const MOLDURA_BOX = {
   width: Math.round(PHOTO_WIDTH * 0.84),
   maxLines: 4,
   maxFontSize: px(32),
   minFontSize: px(22),
   lineGap: 1.22,
-  bottomAnchor: PHOTO_TOP + Math.round(PHOTO_HEIGHT_FRAMED * 0.93)
+  bottomAnchor: PHOTO_TOP + Math.round(PHOTO_HEIGHT_FRAMED * 0.93),
+  padX: px(26),
+  padY: px(20),
+  radius: px(14)
 };
 const TOP_BRAND_PATH = new URL("../public/assets/ig-top-brand-ovc.png", import.meta.url);
 // 17/11/2026 — Roberto: "a posição do ícone do cabeçalho... deve ser
@@ -400,10 +414,15 @@ function renderMolduraLineMarkup(line, highlightWord, state) {
     const token = normalizeWord(part);
     const highlight = !state.used && highlightWord && token === highlightWord;
     if (highlight) state.used = true;
-    return `<span foreground="${highlight ? HIGHLIGHT_COLOR : "#ffffff"}">${escapeXml(part)}</span>`;
+    return `<span foreground="${highlight ? HIGHLIGHT_COLOR : "#050505"}">${escapeXml(part)}</span>`;
   }).join("");
 }
 
+// 14/12/2026 — reescrita completa: caixa branca sólida (cantos
+// arredondados, sombra discreta) com texto preto em negrito + 1 palavra
+// de destaque em vermelho, substituindo o efeito de halo (ver comentário
+// em MOLDURA_BOX acima — pedido explícito de Roberto com 2 prints
+// comparando o resultado real vs. a referência desejada).
 async function buildMolduraHeadlineLayers(title) {
   const normalized = String(title || "").replace(/\s+/g, " ").trim().toUpperCase();
   if (!normalized) return [];
@@ -419,9 +438,6 @@ async function buildMolduraHeadlineLayers(title) {
       break;
     }
   }
-  const lineHeightPx = Math.round(fontSize * box.lineGap);
-  const textHeight = lineHeightPx * lines.length;
-  const textTop = Math.max(PHOTO_TOP, box.bottomAnchor - textHeight);
   const highlightWord = chooseHighlightWord(normalized);
   const highlightState = { used: false };
   const markup = lines.map(line => renderMolduraLineMarkup(line, highlightWord, highlightState)).join("\n");
@@ -434,30 +450,28 @@ async function buildMolduraHeadlineLayers(title) {
     }
   }).png().toBuffer();
   const meta = await sharp(text).metadata();
-  const left = Math.max(0, Math.round((W - (meta.width || 0)) / 2));
-  // Sem caixa de fundo (Roberto, 09/12/2026): a legibilidade agora vem de
-  // um halo escuro (silhueta preta da própria letra, borrada) desenhado
-  // atrás do texto branco/vermelho — funciona sobre qualquer foto.
-  //
-  // 09/12/2026 (correção) — Roberto, ao ver publicado de verdade: "Mal da
-  // pra ler". Causa real: blur de só 14% do tamanho da fonte produzia um
-  // halo fino que, sobre áreas CLARAS da foto (pele, camisa branca), não
-  // dava contraste suficiente pro texto branco — halo ficava quase
-  // transparente ali. Fix: blur bem mais largo (35% da fonte, funde as
-  // letras numa faixa escura contínua atrás da linha inteira, não mais um
-  // contorno fino por letra) + o MESMO halo composto 3x empilhado (cada
-  // camada soma opacidade sobre a anterior) pra garantir preto quase
-  // sólido mesmo com blur largo diluindo o alfa. Ainda não é caixa (sem
-  // bordas retas, sem cor sólida de fundo igual à do board inteiro) — é
-  // puro efeito de fonte, exatamente o que Roberto pediu ("utilize algum
-  // efeito na fonte para que a manchete esteja legível sempre").
-  const haloBlur = Math.max(2, Math.round(fontSize * 0.35));
-  const halo = await sharp(text).ensureAlpha().tint({ r: 0, g: 0, b: 0 }).blur(haloBlur).toBuffer();
+  const textW = meta.width || 0;
+  const textH = meta.height || 0;
+  const pillW = Math.min(PHOTO_WIDTH, textW + box.padX * 2);
+  const pillH = textH + box.padY * 2;
+  const pillLeft = Math.max(0, Math.round((W - pillW) / 2));
+  const pillTop = Math.max(PHOTO_TOP, box.bottomAnchor - pillH);
+  const textLeft = Math.max(0, Math.round((W - textW) / 2));
+  const textTop = pillTop + box.padY;
+  const shadowBlur = px(6);
+  const shadowOffset = px(3);
+  const pad = shadowBlur * 3;
+  const canvasW = pillW + pad * 2;
+  const canvasH = pillH + pad * 2;
+  const boxWithShadow = await sharp(Buffer.from(
+    `<svg width="${canvasW}" height="${canvasH}" xmlns="http://www.w3.org/2000/svg">` +
+    `<defs><filter id="s" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="${shadowBlur}"/></filter></defs>` +
+    `<rect x="${pad + shadowOffset}" y="${pad + shadowOffset}" width="${pillW}" height="${pillH}" rx="${box.radius}" ry="${box.radius}" fill="#000000" opacity="0.32" filter="url(#s)"/>` +
+    `<rect x="${pad}" y="${pad}" width="${pillW}" height="${pillH}" rx="${box.radius}" ry="${box.radius}" fill="#ffffff"/></svg>`
+  )).png().toBuffer();
   return [
-    { input: halo, left, top: textTop },
-    { input: halo, left, top: textTop },
-    { input: halo, left, top: textTop },
-    { input: text, left, top: textTop }
+    { input: boxWithShadow, left: pillLeft - pad, top: pillTop - pad },
+    { input: text, left: textLeft, top: textTop }
   ];
 }
 
