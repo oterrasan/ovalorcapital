@@ -1,3 +1,21 @@
+## 14/12/2026 — DUAS NOVAS COLUNISTAS: SIMONE BENVINDO E JULIANA SIMAS
+
+**Status:** contas criadas e testadas de ponta a ponta em produção. Visíveis em `/colunistas/` e no admin.
+
+- **Simone Benvindo** — Instagram @simonebenvindo, e-mail real `simonebenvindo@charme-se.com`. Pauta: autocuidado feminino (beleza, bem-estar, empreendedorismo).
+- **Juliana Simas** — Instagram @soujulianasimas. Roberto não tinha e-mail dela no momento da criação ("há confirmar") — seguindo o mesmo precedente do Flávio Breghiroli (sessão anterior, também sem e-mail real), o login usado foi `juliana-simas-colunista-ovc` (string livre no campo `email`, não é endereço de e-mail de verdade). **Quando ela passar o e-mail real, atualizar** via `action=create_colunista` de novo (sobrescreve o registro pelo mesmo `email` atual) ou update direto na tabela `colunistas`.
+- Especialidade de Juliana: RH — empresária, mentora e palestrante, ajuda executivos a fortalecer autoridade e construir conexões estratégicas no LinkedIn.
+
+**O que foi feito (PR #1060, squash-merge `83ed167`):**
+- `simone-benvindo` e `juliana-simas` adicionadas em `ALLOWED_COLUNISTAS_SLUGS`, `COLUNISTA_LABEL`, `COLUNISTA_NOME_COMPLETO`, `COLUNISTA_INSTAGRAM_HANDLE` (`api/manage.js`) + mesmo mapa de handles em `core/instagram.js` (`COLUNISTA_INSTAGRAM`) — sem isso ficariam com login mas invisíveis em todo o portal (mesmo gate usado por `list_colunistas`).
+- Contas criadas via `action=create_colunista` direto em produção (senhas de 16 caracteres geradas aleatoriamente — nunca gravadas neste arquivo nem em nenhum outro do repo, entregues a Roberto só no chat, mesma regra já em vigor para os demais colunistas).
+- **Verificado end-to-end em produção, não só leitura de código:** `login_colunista` com as credenciais reais retornou `ok:true` + token válido pras duas. `list_colunistas` confirma as duas aparecendo junto com os demais 8 colunistas ativos.
+
+**Pendências:**
+- E-mail real de Juliana Simas — atualizar o login assim que ela confirmar.
+
+---
+
 # CLAUDE.md — Contexto completo do projeto O Valor Capital
 
 > Este arquivo serve para retomar qualquer sessão de trabalho sem precisar explicar nada novamente.
