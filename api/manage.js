@@ -4273,7 +4273,8 @@ async function handleTrackView(res, body) {
 // Roberto (31/07/2026): apenas estes colunistas devem aparecer em qualquer lugar do portal.
 // flavio-breghiroli adicionado em 16/11/2026 (colunista de Tecnologia, Ciência e Inovação).
 // aline-penedo-garcia adicionada em 23/11/2026 (colunista de Política).
-const ALLOWED_COLUNISTAS_SLUGS = ["roberto-terrasan", "beta-ferreira", "adriana-ferreira", "michele-froiz", "prof-marcos-pizzolatto", "taisa-da-fonseca", "flavio-breghiroli", "aline-penedo-garcia"];
+// simone-benvindo e juliana-simas adicionadas em 14/12/2026 (autocuidado feminino / RH-LinkedIn).
+const ALLOWED_COLUNISTAS_SLUGS = ["roberto-terrasan", "beta-ferreira", "adriana-ferreira", "michele-froiz", "prof-marcos-pizzolatto", "taisa-da-fonseca", "flavio-breghiroli", "aline-penedo-garcia", "simone-benvindo", "juliana-simas"];
 
 async function handleListColunistas(res) {
   let { data, error } = await supabase
@@ -4682,6 +4683,8 @@ const COLUNISTA_LABEL = {
   "aline-penedo-garcia":    "COLUNA DA ALINE PENEDO GARCIA",
   "taisa-da-fonseca":       "COLUNA DA TAÍSA DA FONSECA",
   "prof-marcos-pizzolatto": "COLUNA DO PROF. MARCOS PIZZOLATTO",
+  "simone-benvindo":        "COLUNA DA SIMONE BENVINDO",
+  "juliana-simas":          "COLUNA DA JULIANA SIMAS",
   "coluna-ovc":             "COLUNA OVC"
 };
 // Nome completo (sem "COLUNA DO/DA"), usado no cabeçalho oficial atual
@@ -4696,6 +4699,8 @@ const COLUNISTA_NOME_COMPLETO = {
   "aline-penedo-garcia":    "Aline Penedo Garcia",
   "taisa-da-fonseca":       "Taísa da Fonseca",
   "prof-marcos-pizzolatto": "Prof. Marcos Pizzolatto",
+  "simone-benvindo":        "Simone Benvindo",
+  "juliana-simas":          "Juliana Simas",
   "coluna-ovc":             "Redação OVC"
 };
 // Mesmos handles de core/instagram.js (COLUNISTA_INSTAGRAM) — duplicado
@@ -4708,7 +4713,9 @@ const COLUNISTA_INSTAGRAM_HANDLE = {
   "michele-froiz":       "amichelefroes",
   "flavio-breghiroli":   "com.flavio.breghiroli.garcia",
   "aline-penedo-garcia": "alinepenedogarcia",
-  "taisa-da-fonseca":    "taisadafonseca"
+  "taisa-da-fonseca":    "taisadafonseca",
+  "simone-benvindo":     "simonebenvindo",
+  "juliana-simas":       "soujulianasimas"
 };
 // 02/12/2026 — BUG REAL (print real de Roberto: coluna da Taísa da Fonseca
 // saiu publicada com o corpo inteiro num único bloco de texto corrido, sem
