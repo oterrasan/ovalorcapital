@@ -1,9 +1,61 @@
 name: diag-once (temporario)
 on:
   workflow_dispatch:
+    inputs:
+      simone_senha:
+        description: 'Senha para create_colunista Simone Benvindo'
+        required: false
+      juliana_senha:
+        description: 'Senha para create_colunista Juliana Simas'
+        required: false
 jobs:
   diag:
     runs-on: ubuntu-latest
     steps:
-      - name: Nada a fazer no momento
-        run: echo "placeholder inerte — usado só sob demanda para diagnosticos pontuais"
+      - name: Criar login Simone Benvindo
+        if: inputs.simone_senha != ''
+        env:
+          OVC_ADMIN_TOKEN: ${{ secrets.OVC_ADMIN_TOKEN }}
+          SENHA: ${{ inputs.simone_senha }}
+        run: |
+          echo "::add-mask::$SENHA"
+          curl -sS -X POST "https://www.ovalorcapital.com.br/api/manage" \
+            -H "Content-Type: application/json" \
+            -H "Authorization: Bearer $OVC_ADMIN_TOKEN" \
+            -d "{\"action\":\"create_colunista\",\"nome\":\"Simone Benvindo\",\"email\":\"simonebenvindo@charme-se.com\",\"slug\":\"simone-benvindo\",\"bio\":\"Colunista de autocuidado feminino: beleza, bem-estar e empreendedorismo.\",\"senha\":\"$SENHA\"}" \
+            -o create_simone.json
+          cat create_simone.json
+
+      - name: Criar login Juliana Simas
+        if: inputs.juliana_senha != ''
+        env:
+          OVC_ADMIN_TOKEN: ${{ secrets.OVC_ADMIN_TOKEN }}
+          SENHA: ${{ inputs.juliana_senha }}
+        run: |
+          echo "::add-mask::$SENHA"
+          curl -sS -X POST "https://www.ovalorcapital.com.br/api/manage" \
+            -H "Content-Type: application/json" \
+            -H "Authorization: Bearer $OVC_ADMIN_TOKEN" \
+            -d "{\"action\":\"create_colunista\",\"nome\":\"Juliana Simas\",\"email\":\"juliana-simas-colunista-ovc\",\"slug\":\"juliana-simas\",\"bio\":\"Especialista de RH, empresária, mentora e palestrante. Ajuda executivos a fortalecer autoridade e construir conexões estratégicas no LinkedIn.\",\"senha\":\"$SENHA\"}" \
+            -o create_juliana.json
+          cat create_juliana.json
+
+      - name: Validar login Simone Benvindo
+        if: inputs.simone_senha != ''
+        env:
+          SENHA: ${{ inputs.simone_senha }}
+        run: |
+          echo "::add-mask::$SENHA"
+          curl -sS -X POST "https://www.ovalorcapital.com.br/api/manage" \
+            -H "Content-Type: application/json" \
+            -d "{\"action\":\"login_colunista\",\"email\":\"simonebenvindo@charme-se.com\",\"senha\":\"$SENHA\"}"
+
+      - name: Validar login Juliana Simas
+        if: inputs.juliana_senha != ''
+        env:
+          SENHA: ${{ inputs.juliana_senha }}
+        run: |
+          echo "::add-mask::$SENHA"
+          curl -sS -X POST "https://www.ovalorcapital.com.br/api/manage" \
+            -H "Content-Type: application/json" \
+            -d "{\"action\":\"login_colunista\",\"email\":\"juliana-simas-colunista-ovc\",\"senha\":\"$SENHA\"}"
