@@ -149,7 +149,9 @@ const COLUNISTA_INSTAGRAM = {
   "michele-froiz": "amichelefroes",
   "flavio-breghiroli": "com.flavio.breghiroli.garcia",
   "aline-penedo-garcia": "alinepenedogarcia",
-  "taisa-da-fonseca": "taisadafonseca"
+  "taisa-da-fonseca": "taisadafonseca",
+  "simone-benvindo": "simonebenvindo",
+  "juliana-simas": "soujulianasimas"
 };
 
 // Independente de collaboratorForFeedPost (travada em null desde
