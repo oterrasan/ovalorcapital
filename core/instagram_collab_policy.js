@@ -24,12 +24,17 @@ export function normalizeCollabPolicy(raw) {
   };
 }
 
-export function shouldAutoAcceptCollab({ recipient, source, policy }) {
-  const normalized = normalizeCollabPolicy(policy);
-  const recipientUsername = normalizeInstagramUsername(recipient);
-  const sourceUsername = normalizeInstagramUsername(source);
-  if (!recipientUsername || !sourceUsername || NEVER_AUTO_ACCEPT.has(recipientUsername)) return false;
-  return normalized.recipients.includes(recipientUsername) && normalized.sources.includes(sourceUsername);
+// 15/12/2026 — Roberto: "REMOVA TODO TIPO DE COLABS DO OVC [...] E sem
+// aceite automático. Eu aceito quando quiser." Este era o OUTRO mecanismo de
+// aceite automático (rede de segurança por polling, ver
+// handleIgCollabAutoProcess em api/manage.js) — sem desligar ele também,
+// a automação continuaria aceitando convite sozinha por aqui mesmo depois
+// de zerar o aceite instantâneo em core/instagram.js. Sempre false agora,
+// não importa o que a config (IG_COLLAB_AUTO_ACCEPT_ENABLED/_POLICY) tenha
+// guardado — nenhum convite é mais aceito automaticamente por nenhum
+// caminho. Aceite sempre manual, no app.
+export function shouldAutoAcceptCollab() {
+  return false;
 }
 
 export const COLLAB_POLICY_DEFAULTS = Object.freeze({

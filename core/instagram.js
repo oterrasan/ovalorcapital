@@ -20,14 +20,11 @@ const BASE = "https://graph.facebook.com/v25.0";
 // teste (nunca publicado) com os 5 nomes — resposta real da Meta:
 // HTTP 200, {"id":"18609624772065987"}. Sem rejeição nenhuma. O teto de
 // 3 não existe de verdade, pelo menos pra esta conta/config.
-// 07/12/2026 — Roberto: "remova as colabs automáticas com aceite do meu
-// perfil, o @oterrasan, tanto do brasilon quanto do ovalorcapital. Deixe
-// eles produzirem os conteúdos sem as colabs por enquanto, SOMENTE
-// MANTENHA AS COLABS para COLUNISTAS." @oterrasan removido desta lista —
-// nenhum Reel comum convida/marca ele mais (Reels não têm mecanismo de
-// colunista, só o feed tem, ver collaboratorForColunista). Os 4
-// restantes continuam tagueados normalmente.
-const REEL_COLLABORATORS = ["souabetaferreira", "adriana.ferreirasp", "amichelefroes", "obrasilon"];
+// 15/12/2026 — Roberto: "REMOVA TODO TIPO DE COLABS DO OVC. Vídeo de reels,
+// OVC manda só manda colab pra MIM, @OTERRASAN." Substitui a lista de 4
+// perfis de 07/12/2026 — todo Reel do OVC convida SÓ o @oterrasan, mais
+// ninguém (nem Brasil ON, nem os outros 3 perfis).
+const REEL_COLLABORATORS = ["oterrasan"];
 const COLLAB_POR_ASSUNTO = {
   politica: "oterrasan",
   economia: "adriana.ferreirasp",
@@ -157,64 +154,25 @@ const COLUNISTA_INSTAGRAM = {
 // Independente de collaboratorForFeedPost (travada em null desde
 // 01/10/2026, ver comentário acima dela) — crédito ao autor de uma coluna
 // pessoal é uma regra à parte, roda mesmo com o feed-por-assunto desligado.
-// 24/11/2026 — Roberto: "todas as colunas, devem ir para seus colunistas
-// para que aceitem as colabs, eu devo recber no @oterrasan com aceite e
-// curtida automatica e o @brasilon deve aceitar e curtir automaticamente
-// tambem." Toda coluna (post com subcategoria_slug de colunista, mesmo sem
-// handle confirmado — ver COLUNISTA_INSTAGRAM) agora retorna até 3
-// colaboradores: o próprio colunista + @oterrasan + @obrasilon, sempre
-// com a tag "feed_coluna" — que já bypassa NEVER_AUTO_ACCEPT/
-// REEL_ONLY_AUTO_ACCEPT em acceptCollabsForMedia pra qualquer nome. Os
-// dois últimos têm conta real conectada em ig_accounts (token válido),
-// então aceitam+curtem sozinhos; o colunista só aceita automático se
-// também tiver conta conectada — hoje só Flávio/Taísa/Pizzolatto não têm,
-// então continuam manuais pra eles, exatamente como antes.
+// 15/12/2026 — Roberto: "REMOVA TODO TIPO DE COLABS... quando for de algum
+// colunista, o colunista recebe a colab, e só ele!!!" Substitui a lista de
+// até 3 nomes (colunista+oterrasan+obrasilon, 24/11/2026) — toda coluna
+// convida SÓ o colunista dono dela, mais ninguém.
 export function collaboratorForColunista(post) {
   if (!post) return [];
   const slug = String(post.subcategoria_slug || "").trim().toLowerCase();
   if (!slug) return [];
   const autor = COLUNISTA_INSTAGRAM[slug];
-  const nomes = [autor, "oterrasan", "obrasilon"]
-    .filter(Boolean)
-    .map(n => String(n).replace(/^@/, "").toLowerCase());
-  return [...new Set(nomes)];
+  return autor ? [String(autor).replace(/^@/, "").toLowerCase()] : [];
 }
 
 const DEFAULT_ACCOUNT_USERNAME = "ovalorcapital";
-// 17/09/2026 — Roberto: "demorar 40 minutos para uma conta aceitar as
-// collabs é inadmissível". Exclusão fixa, não lê config — mesma regra já
-// usada no aceite por polling (core/instagram_collab_policy.js).
-// 24/09/2026 — Roberto: "todas as materias que forem reels, voce coloca o
-// @oterrasan pra aceitar automaticamente, assim como os demais perfis. só
-// nos REELS". A exclusão continua valendo pra feed (post de imagem normal)
-// — só passa a auto-aceitar quando tag==="reel", os 2 pontos que já
-// chamam acceptCollabsForMedia(...,"reel") mais abaixo. O aceite por
-// polling (core/instagram_collab_policy.js, rede de segurança pra convite
-// manual fora da nossa automação) NÃO tem como saber feed/reel — a API de
-// convites (getCollaborationInvites) não devolve media_type — então
-// continua excluindo oterrasan sempre lá, sem mudança.
-// 26/09/2026 — Roberto: aceite automático travado em TODOS os perfis nos
-// Reels (teste de alcance). No feed, @oterrasan continua manual (17/09) e a
-// @amichelefroes também fica manual (perfil dela ainda não configurado).
-// 30/09/2026 — Roberto reverteu o teste de alcance: "configure a automacao
-// de reels para que a conta oterrasan aceite automatico os reels que
-// ovalorcapital disparar. Aceite automatico e curtida automaticamente."
-// Exceção abaixo (reelAutoAcceptException) reabre só isso — Reel +
-// @oterrasan — sem tocar em feed (continua manual, regra de 17/09) nem em
-// @amichelefroes (perfil dela ainda não configurado, segue manual sempre).
-// 12/11/2026 (1ª rodada, ERRADA — corrigida no mesmo dia, ver abaixo) —
-// tirei o oterrasan desta lista achando que ele devia auto-aceitar SEMPRE
-// (feed e reel). Roberto corrigiu com força: feed do OVC e do Brasil ON
-// NUNCA pode auto-aceitar pro perfil pessoal dele, só Reel. Michele é a
-// única exceção incondicional (sempre manual, feed e reel) — ver
-// acceptCollabsForMedia abaixo.
-const NEVER_AUTO_ACCEPT = new Set(["amichelefroes"]);
-// 12/11/2026 (correção, mesmo dia) — Roberto: "a bosta do meu perfil
-// pessoal não deve aceitar colabs automaticamente do Brasil ON e nem do
-// OVC, só quando for vídeo". oterrasan auto-aceita+curte SÓ em Reel —
-// em feed (OVC ou Brasil ON) o convite sempre fica pendente de aceite
-// manual no app, nunca passa pelo accept automático daqui.
-const REEL_ONLY_AUTO_ACCEPT = new Set(["oterrasan"]);
+// 15/12/2026 — Roberto: "E sem aceite automático. Eu aceito quando quiser."
+// Substitui todo o histórico de exceções por perfil/tipo (NEVER_AUTO_ACCEPT,
+// REEL_ONLY_AUTO_ACCEPT, reelAutoAcceptException, convite-pro-próprio-
+// @ovalorcapital) — nenhuma sobrevive. acceptCollabsForMedia (mais abaixo)
+// nunca mais chama accept/like sozinha, pra nenhum perfil, feed ou reel —
+// só registra que o convite foi enviado. Aceite sempre manual, no app.
 
 async function writeLog(level, message) {
   try { await supabase.from("logs").insert({ level, message }); } catch (_) {}
@@ -401,22 +359,9 @@ export async function publish(imageUrl, caption, accountId, opts = {}) {
     ultima_atividade: new Date().toISOString()
   }).eq("id", account.id);
 
-  // 5. Aceitar na hora os convites de collab que ACABAMOS de enviar —
-  // 17/09/2026, Roberto: "demorar 40 minutos... é inadmissível". Sem cron:
-  // já sabemos o media_id e quem foi convidado, aceitamos direto por
-  // media_id. Best-effort — nunca pode quebrar a publicação em si.
-  // 16/11/2026 — Roberto: "quando for a coluna [do próprio colunista],
-  // o portal deve publicar e já me colocar com aceite automático [...] os
-  // outros perfis que a gente já tem homologado também, quando for coluna
-  // deles, já entram como collab e aceite automático. O único que ainda
-  // não tem aceite automático é o Flávio e a Thaisa." Tag própria
-  // "feed_coluna" (ver opts.colunistaCollab, setado pelo caller via
-  // collaboratorForColunista) — acceptCollabsForMedia ignora
-  // NEVER_AUTO_ACCEPT/REEL_ONLY_AUTO_ACCEPT só pra essa tag. Flávio/Taísa
-  // continuam manuais na prática sem nenhuma lista de exceção: o handle
-  // real deles não tem conta cadastrada em ig_accounts (sem token), então
-  // o lookup lá dentro nunca encontra nada e o convite fica pendente —
-  // exatamente como Roberto descreveu.
+  // 15/12/2026 — acceptCollabsForMedia não aceita/curte mais nada sozinha
+  // (ver comentário na própria function) — só registra que o(s) convite(s)
+  // já foi(ram) enviado(s). tagConvite fica só pra identificar no log.
   const tagConvite = opts.colunistaCollab ? "feed_coluna" : (opts.subjectCollab ? "feed_subject" : "feed");
   if (collaborators.length && !createData.__collaboratorsSkipped) {
     try { await acceptCollabsForMedia(pubData.id, collaborators, tagConvite); } catch (_) {}
@@ -667,106 +612,22 @@ export async function acceptCollaborationInvite(mediaId, accountId) {
   return data;
 }
 
-// 17/09/2026 — aceite instantâneo pra invite que NÓS MESMOS acabamos de
-// criar (via `collaborators` em publish/publishReel acima). Vai direto no
-// accept por media_id — sem getCollaborationInvites (GET) — porque já
-// sabemos o media_id, sem precisar "descobrir" nada. Contas em PARALELO
-// (nunca sequencial: 3 contas × retry sequencial passaria dos 120s de
-// maxDuration da function). Cada conta tenta com pequenos retries (a Meta
-// pode levar alguns segundos pra registrar o convite do lado dela), depois
-// curte. Best-effort completo — nenhum erro aqui escapa pra quem chamou.
-// 24/09/2026 — Roberto: "@oterrasan aceita E curte, os outros só aceitam,
-// NUNCA curtem — corrija". Confirmado com dado real (diag ao vivo,
-// likeMedia() chamado de verdade contra um media_id já aceito por
-// @adriana.ferreirasp): erro da própria Meta code=100 error_subcode=33
-// ("Authorization Error"/objeto ainda não propagado pro token) — a curtida
-// disparava IMEDIATAMENTE após o accept, sem nenhum buffer, diferente do
-// accept (que já tem retry com espera). Quando o accept demorava algumas
-// tentativas (@oterrasan, quase sempre), sobrava tempo de propagação de
-// graça antes da curtida; quando o accept acertava de primeira (comum nos
-// outros 3 perfis), a curtida chegava cedo demais e a Meta rejeitava.
-// Fix: mesma lógica de retry-com-espera que o accept já tinha, aplicada
-// também na curtida — soma no máximo +17s no pior caso (2s+5s+10s), longe
-// do teto de 120s já documentado acima mesmo somado ao pior caso do accept.
+// 15/12/2026 — Roberto: "REMOVA TODO TIPO DE COLABS DO OVC [...] E sem
+// aceite automático. Eu aceito quando quiser." Substitui por completo o
+// aceite instantâneo de 17/09/2026 (e todas as exceções por perfil/tipo
+// acumuladas desde então — ver histórico no git). Esta function não aceita
+// nem curte mais nada sozinha, pra nenhum perfil, feed ou reel: só confirma
+// que o convite foi enviado (a Meta já notifica quem foi convidado) e
+// registra isso no log, pra auditoria. O aceite de verdade é sempre manual,
+// direto no app do Instagram — nunca mais por aqui.
 async function acceptCollabsForMedia(mediaId, invitedUsernames, tag) {
-  const attempts = [0, 5000, 15000, 30000];
-  const likeAttempts = [2000, 5000, 10000];
-  const jobs = (invitedUsernames || []).map(async (raw) => {
-    const username = String(raw || "").replace(/^@/, "").toLowerCase();
-    // 28/09/2026 — convite pro próprio @ovalorcapital (post/Reel publicado
-    // por outra conta, ex.: @oterrasan): sempre aceita sozinho e curte, no
-    // feed e nos Reels (Roberto: "deixa automático").
-    const conviteParaOvc = username === DEFAULT_ACCOUNT_USERNAME;
-    // 30/09/2026 — Reel do @ovalorcapital convidando @oterrasan: aceite e
-    // curtida automáticos, a pedido explícito de Roberto.
-    // 12/11/2026 — generalizado pros 5 REEL_COLLABORATORS (ver comentário
-    // acima) — aceite automático pra todos eles, só em Reel. Feed continua
-    // sem exceção nenhuma (NEVER_AUTO_ACCEPT vale igual antes).
-    const reelAutoAcceptException = tag === "reel" && REEL_COLLABORATORS.includes(username);
-    // 12/11/2026 — bloqueio da Michele era incondicional (sem brecha de
-    // reelAutoAcceptException) em feed/reel genérico — continua TAGGED no
-    // Reel (segue em REEL_COLLABORATORS, pra aparecer o convite de
-    // verdade), mas nunca aceita/curte sozinha fora da exceção abaixo.
-    // 16/11/2026 — Roberto: "os outros perfis que a gente já tem
-    // homologado, quando for coluna deles, já entram como collab e
-    // aceite automático" — tag==="feed_coluna" (coluna da PRÓPRIA pessoa,
-    // ver collaboratorForColunista/opts.colunistaCollab em publish())
-    // é a ÚNICA brecha pro bloqueio incondicional da Michele. Checado
-    // ANTES do gate de Reel pra garantir que nada mais abaixo a libere
-    // fora dessa exceção.
-    if (tag !== "feed_coluna" && NEVER_AUTO_ACCEPT.has(username)) {
-      return { username, skipped: true, reason: "perfil_com_aceite_manual" };
-    }
-    // 12/11/2026 — oterrasan (perfil pessoal de Roberto) só auto-aceita em
-    // Reel, na própria coluna dele (tag==="feed_coluna", 16/11/2026), ou em
-    // matéria de política/economia/finanças/polícia (tag==="feed_subject",
-    // 18/11/2026 — ver collaboratorForSubject). Em qualquer outro post de
-    // FEED o convite sempre fica pra aceite manual no app. Checagem exata
-    // (tag === "feed", não tag !== "reel") de propósito: só esse literal
-    // bloqueia — "feed_coluna" e "feed_subject" já passam direto por aqui.
-    if (tag === "feed" && REEL_ONLY_AUTO_ACCEPT.has(username)) {
-      return { username, skipped: true, reason: "feed_aceite_manual" };
-    }
-    if (tag === "reel" && !conviteParaOvc && !reelAutoAcceptException) {
-      return { username, skipped: true, reason: "reels_aceite_manual" };
-    }
-    try {
-      const { data: acc } = await supabase
-        .from("ig_accounts")
-        .select("id")
-        .eq("username", username)
-        .eq("active", true)
-        .not("token", "is", null)
-        .limit(1)
-        .maybeSingle();
-      if (!acc?.id) return { username, skipped: true, reason: "conta_nao_encontrada_ou_sem_token" };
-
-      let accepted = false, lastError = null;
-      for (const delay of attempts) {
-        if (delay) await new Promise(resolve => setTimeout(resolve, delay));
-        try { await acceptCollaborationInvite(mediaId, acc.id); accepted = true; break; }
-        catch (e) { lastError = e?.message || String(e); }
-      }
-
-      let liked = false, likeError = null;
-      if (accepted) {
-        for (const delay of likeAttempts) {
-          await new Promise(resolve => setTimeout(resolve, delay));
-          try { await likeMedia(mediaId, acc.id); liked = true; break; }
-          catch (e) { likeError = e?.message || String(e); }
-        }
-      }
-
-      await writeLog(
-        accepted && (liked || !likeError) ? "info" : "error",
-        `[ig-collab-instant] @${username} media=${mediaId} (${tag}) accepted=${accepted}${liked ? " liked" : ""}${accepted ? "" : ` erro=${lastError}`}${accepted && !liked && likeError ? ` like_erro=${likeError}` : ""}`
-      );
-      return { username, accepted, liked, error: accepted ? null : lastError, like_error: likeError };
-    } catch (e) {
-      return { username, ok: false, error: e?.message || String(e) };
-    }
-  });
-  return Promise.all(jobs);
+  const usernames = (invitedUsernames || [])
+    .map(raw => String(raw || "").replace(/^@/, "").toLowerCase())
+    .filter(Boolean);
+  if (usernames.length) {
+    await writeLog("info", `[ig-collab] convite(s) enviado(s), aceite manual no app: ${usernames.map(u => "@" + u).join(", ")} — media=${mediaId} (${tag})`);
+  }
+  return usernames.map(username => ({ username, accepted: false, liked: false, pending_manual: true }));
 }
 
 export { getAccount };
