@@ -22,8 +22,11 @@ export async function canvaTitle(title, layout, escapeXml) {
   const rows = [[]];
   let used = 0;
   for (const [index, word] of words.entries()) {
-    const highlight = !compact && index === words.length - 1;
-    const input = await sharp({text:{text:'<span foreground="' + (highlight ? "#ff0000" : "#000000") + '">' + escapeXml(word) + '</span>', font:"Open Sans Bold " + size, fontfile:art("OpenSans-Bold.ttf"), rgba:true, dpi:72}}).png().toBuffer();
+    // 15/12/2026 — destaque agora em AMBAS orientações (referências reais 3 e 4
+    // mostram vermelho deitado e em pé), cor igual ao Feed (#FF1A1A). Só OVC:
+    // este caminho nunca roda pra Brasil ON (model=null quando marca==="brasilon").
+    const highlight = index === words.length - 1;
+    const input = await sharp({text:{text:'<span foreground="' + (highlight ? "#FF1A1A" : "#000000") + '">' + escapeXml(word) + '</span>', font:"Open Sans Bold " + size, fontfile:art("OpenSans-Bold.ttf"), rgba:true, dpi:72}}).png().toBuffer();
     let glyph = await sharp(input).metadata();
     const raster = glyph.width > available ? await sharp(input).resize({width:available}).png().toBuffer() : input;
     if (raster !== input) glyph = await sharp(raster).metadata();
@@ -34,7 +37,9 @@ export async function canvaTitle(title, layout, escapeXml) {
   }
   const height = rows.length * line + (compact ? -8 : 10);
   const top = Math.max(0, Math.min(titleY, 1500 - height));
-  const layers = [{input:await sharp({create:{width:titleW,height,channels:4,background:"#ffed00"}}).png().toBuffer(),left:titleX,top}];
+  // 15/12/2026 — fundo branco (era "#ffed00", amarelo) pra bater com as
+  // referências reais 3 e 4 (Roberto). Só OVC, mesmo motivo do destaque acima.
+  const layers = [{input:await sharp({create:{width:titleW,height,channels:4,background:"#ffffff"}}).png().toBuffer(),left:titleX,top}];
   rows.forEach((row,i)=>{
     const width = row.reduce((sum,w)=>sum+w.width,0);
     const space = row.length === 1 || (i === rows.length - 1 && width < available * 0.75) ? Math.round(size*0.27) : (available-width)/(row.length-1);

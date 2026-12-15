@@ -57,7 +57,7 @@ function escapeXml(value) {
 // duplicada aqui de propósito: script standalone do GitHub Actions, sem
 // import de core/ pra não acoplar os dois pipelines de render (mesmo
 // padrão de duplicação deliberada já usado em core/brasilonMirror.js).
-const HIGHLIGHT_COLOR = "#f28c22";
+const HIGHLIGHT_COLOR = "#f28c22"; // 15/12/2026 — revertido: essa constante só é usada pra Brasil ON (model=null) e pro headline MANUAL do OVC — o automático do OVC usa reel-canva.mjs ("#ff0000", já correto), arquivo não tocado.
 const STOPWORDS = new Set([
   "A", "O", "AS", "OS", "UM", "UMA", "UNS", "UMAS",
   "DE", "DA", "DO", "DAS", "DOS", "E", "EM", "NO", "NA", "NOS", "NAS",

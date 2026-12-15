@@ -1138,7 +1138,7 @@ async function handleIgPublish(req, res, body) {
     const { publish, collaboratorForFeedPost, collaboratorForColunista, collaboratorForSubject, getAccount, postComment, likeMedia } = await _loadInstagram();
     const instagramImage = cartaoIronico
       ? await prepareInstagramIronicCard({ postId: post.id, supabase, paragraphs: ironicParagraphs, highlights: ironicHighlights, layout: ironicLayout, backgroundImageUrl: ironicBackgroundImageUrl })
-      : await prepareInstagramImage({ sourceUrl: imageUrl, postId: post.id, supabase, title: post.titulo, tags: post.user_tags });
+      : await prepareInstagramImage({ sourceUrl: imageUrl, postId: post.id, supabase, title: post.titulo, tags: post.user_tags, colunista: await resolveColunistaFeedSignature(post) });
     const colunistaHandles = collaboratorForColunista(post);
     const subjectHandle = colunistaHandles.length ? null : collaboratorForSubject(post);
     const ig = await publish(instagramImage.url, caption, accountId, { collaborators: colunistaHandles, collaborator: subjectHandle || collaboratorForFeedPost(post), colunistaCollab: Boolean(colunistaHandles.length), subjectCollab: Boolean(subjectHandle) });
@@ -1772,7 +1772,8 @@ async function handleIgPreview(req, res, body) {
     postId: `preview-${post.id}`,
     supabase,
     title: post.titulo,
-    tags: post.user_tags
+    tags: post.user_tags,
+    colunista: await resolveColunistaFeedSignature(post)
   });
   return res.status(200).json({
     ok: true,
@@ -1881,7 +1882,7 @@ async function _feedPublicarAgora(post, account, opts, templateAtual) {
   try {
     const { prepareInstagramImage } = await _loadInstagramImage();
     const { publish, collaboratorForFeedPost, collaboratorForColunista, collaboratorForSubject, getAccount, postComment, likeMedia } = await _loadInstagram();
-    const instagramImage = imagemAprovada || await prepareInstagramImage({ sourceUrl: post.imagem, postId: post.id, supabase, title: post.titulo, tags: post.user_tags, crop: templateAtual?.crop || null });
+    const instagramImage = imagemAprovada || await prepareInstagramImage({ sourceUrl: post.imagem, postId: post.id, supabase, title: post.titulo, tags: post.user_tags, crop: templateAtual?.crop || null, colunista: await resolveColunistaFeedSignature(post) });
     const colunistaHandles = collaboratorForColunista(post);
     const subjectHandle = colunistaHandles.length ? null : collaboratorForSubject(post);
     const ig = await publish(instagramImage.url, caption, account.id, { collaborators: colunistaHandles, collaborator: subjectHandle || collaboratorForFeedPost(post), colunistaCollab: Boolean(colunistaHandles.length), subjectCollab: Boolean(subjectHandle) });
@@ -2019,7 +2020,7 @@ async function _prepararFeedParaAprovacao(post, account, metricsAtual, templateA
   const now = new Date().toISOString();
   try {
     const { prepareInstagramImage } = await _loadInstagramImage();
-    const instagramImage = await prepareInstagramImage({ sourceUrl: post.imagem, postId: post.id, supabase, title: post.titulo, tags: post.user_tags, layout, headline, bordaCor });
+    const instagramImage = await prepareInstagramImage({ sourceUrl: post.imagem, postId: post.id, supabase, title: post.titulo, tags: post.user_tags, layout, headline, bordaCor, colunista: await resolveColunistaFeedSignature(post) });
     const caption = captionOverride || buildInstagramCaption(post);
     const novoTemplate = {
       version: FEED_TEMPLATE_VERSION,
@@ -4717,6 +4718,25 @@ const COLUNISTA_INSTAGRAM_HANDLE = {
   "simone-benvindo":     "simonebenvindo",
   "juliana-simas":       "soujulianasimas"
 };
+// 15/12/2026 — retrato circular + nome/cargo na própria arte do Feed (Canva
+// de referência: "Roberto Terrasan, Fundador OVC" / "Aline Penedo, colunista
+// OVC" / "Taisa da Fonseca, colunista OVC"). Cargo default "colunista OVC",
+// só Roberto (dono/fundador) tem texto próprio.
+const COLUNISTA_CARGO = { "roberto-terrasan": "Fundador OVC" };
+
+// Resolve {nome, cargo, fotoUrl} pra desenhar o retrato+assinatura no Feed —
+// null quando não é post de colunista OU quando não há foto cadastrada
+// (institucional continua sem nenhum bloco, de propósito).
+async function resolveColunistaFeedSignature(post) {
+  const slug = String(post?.subcategoria_slug || "").toLowerCase();
+  if (!ALLOWED_COLUNISTAS_SLUGS.includes(slug)) return null;
+  const nome = COLUNISTA_NOME_COMPLETO[slug];
+  if (!nome) return null;
+  const photoMap = await getColunistaPhotoMap();
+  const fotoUrl = photoMap?.[slug] || null;
+  if (!fotoUrl) return null;
+  return { nome, cargo: COLUNISTA_CARGO[slug] || "colunista OVC", fotoUrl };
+}
 // 02/12/2026 — BUG REAL (print real de Roberto: coluna da Taísa da Fonseca
 // saiu publicada com o corpo inteiro num único bloco de texto corrido, sem
 // nenhum parágrafo real). wrapColunaConteudo() sempre recebeu o `conteudo`
