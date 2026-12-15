@@ -5,6 +5,14 @@ export const art = name => fileURLToPath(new URL("../public/assets/reels-ovc/" +
 
 export function canvaLayout(dim) {
   const compact = dim && dim.width >= dim.height;
+  // 15/12/2026 — REVERTIDO: cheguei a trocar isto pra full-bleed (x:0,y:0,
+  // w:1080,h:1920) achando, por leitura rápida da referência 4.mp4, que o
+  // vídeo ia de ponta a ponta. Reconferido com crop em alta resolução da
+  // própria referência: existe sim moldura dourada fina + margem branca
+  // (passe-partout) ao redor do vídeo, proporção bem próxima deste
+  // retângulo original (108,108,864,1704 ≈ 10%/5,6% de inset). O
+  // janelamento já estava correto — não era isso que o Roberto via de
+  // errado. Mantido como estava.
   if (!compact) return { compact: false, x: 108, y: 108, w: 864, h: 1704, titleX: 146, titleY: 878, titleW: 788, pad: 22, size: 40, line: 67 };
   const scale = Math.min(864 / dim.width, 604 / dim.height);
   const even = n => Math.max(2, Math.round(n / 2) * 2);
