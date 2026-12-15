@@ -5,5 +5,26 @@ jobs:
   diag:
     runs-on: ubuntu-latest
     steps:
-      - name: Nada a fazer no momento
-        run: echo "placeholder inerte — usado só sob demanda para diagnosticos pontuais"
+      - name: Estado real do post STF (imagem original, layout/crop/headline salvos)
+        env:
+          OVC_ADMIN_TOKEN: ${{ secrets.OVC_ADMIN_TOKEN }}
+        run: |
+          set -e
+          KEYRESP=$(curl -sS "https://www.ovalorcapital.com.br/api/manage?action=get_admin_key&token=${OVC_ADMIN_TOKEN}")
+          SKEY=$(node -e "try{console.log(JSON.parse(process.argv[1]).key||'')}catch(e){console.log('')}" "$KEYRESP")
+          if [ -n "$SKEY" ]; then echo "::add-mask::$SKEY"; fi
+          curl -sS "https://yntwvfcxjardzafdqanj.supabase.co/rest/v1/posts?select=id,titulo,imagem,metrics&id=eq.64b52145-af20-4db2-8f00-5aa2df9c59b0" \
+            -H "apikey: ${SKEY}" -H "Authorization: Bearer ${SKEY}" | node -e "
+              let d='';process.stdin.on('data',c=>d+=c);process.stdin.on('end',()=>{
+                const rows=JSON.parse(d); const r=rows[0]||{};
+                const m = (typeof r.metrics==='string'?JSON.parse(r.metrics):r.metrics)||{};
+                const t = m.instagram_feed_template||{};
+                console.log('IMAGEM_ORIGINAL:', r.imagem);
+                console.log('LAYOUT:', JSON.stringify(t.layout));
+                console.log('CROP_ANTIGO:', JSON.stringify(t.crop));
+                console.log('HEADLINE:', JSON.stringify(t.headline));
+                console.log('BORDA_COR:', t.borda_cor);
+                console.log('IMAGE_URL:', t.image_url);
+                console.log('VERSION:', t.version);
+                console.log('PREPARED_AT:', t.prepared_at);
+              });"
