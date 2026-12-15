@@ -2,6 +2,7 @@ import crypto from "crypto";
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import sharp from "sharp";
+import { createClient } from "@supabase/supabase-js";
 
 const W = 1440;
 const H = 1800;
@@ -789,18 +790,129 @@ async function buildHeadlineLayers(title, { bold = false } = {}) {
   ];
 }
 
+// 15/12/2026 — Roberto, com prints reais: foto original mostra a ministra
+// Carmen Lúcia bem enquadrada, bem no centro; a foto automática do Feed
+// (sem nenhum crop manual — confirmado, layout:null no banco) cortou ela
+// quase inteira pra fora, sobrando só cadeira e livros. Causa raiz real
+// (não suposição — testado com a MESMA foto real que ele mostrou, via
+// chamada de verdade na API do Gemini): sharp.strategy.attention (a
+// heurística de saliência embutida no sharp, usada até aqui pra todo crop
+// automático) não entende rosto — ela pondera contraste/saturação/bordas
+// geométricas, e a cadeira amarela de couro + as lombadas coloridas dos
+// livros pesam mais nessa conta do que o rosto dela, com tons suaves de
+// pele/cabelo grisalho. Isso fica MUITO mais grave desde que a foto passou
+// a ocupar 95% do quadro (09/12/2026) — uma foto de origem 16:9 landscape
+// cortada pra caber num quadro quase quadrado/retrato do Feed já precisa
+// descartar boa parte da largura; se a heurística escolhe o lado errado,
+// o assunto da matéria some da imagem por completo.
+// Fix: antes de cair na heurística cega, pergunta pro Gemini Vision (mesma
+// chave/modelo já usados em todo o projeto, core/image_processor.js) ONDE
+// está o rosto/assunto principal — com as dimensões reais da foto
+// explícitas no prompt e pedindo pixel inteiro (não fração 0-1: testado
+// ao vivo, o modelo é inconsistente nisso — ora devolve fração, ora pixel,
+// às vezes os dois misturados no mesmo JSON; com a dimensão real dita no
+// prompt e pixel pedido explicitamente, as respostas ficaram consistentes
+// em 2 chamadas reais seguidas). Se achar, centra o recorte automático
+// nesse ponto; se falhar/der timeout/vier algo que não faz sentido, cai de
+// volta exatamente no sharp.strategy.attention de sempre — nunca quebra,
+// só melhora o caso comum.
+const supabasePhoto = createClient("https://yntwvfcxjardzafdqanj.supabase.co", process.env.SUPABASE_KEY || "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InludHd2ZmN4amFyZHphZmRxYW5qIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc4MDM1NTMwMywiZXhwIjoyMDk1OTMxMzAzfQ.BX1N_0wHoICwK5V8-96KXaMMbA8tQManVelxS1-pO40");
+let _geminiKeysPhotoCache = null;
+let _geminiKeysPhotoCacheTs = 0;
+async function _getGeminiKeysPhoto() {
+  const now = Date.now();
+  if (_geminiKeysPhotoCache && now - _geminiKeysPhotoCacheTs < 300000) return _geminiKeysPhotoCache;
+  try {
+    const { data } = await supabasePhoto.from("config").select("key,value").in("key", ["GEMINI_API_KEY", "GEMINI_API_KEY_2"]);
+    const keys = {};
+    (data || []).forEach(r => { keys[r.key] = r.value; });
+    const list = [keys.GEMINI_API_KEY, keys.GEMINI_API_KEY_2].filter(Boolean);
+    if (list.length) { _geminiKeysPhotoCache = list; _geminiKeysPhotoCacheTs = now; return list; }
+  } catch (_) {}
+  return [];
+}
+async function findSubjectBoxGemini(buffer, width, height) {
+  try {
+    const keys = await _getGeminiKeysPhoto();
+    if (!keys.length || !width || !height) return null;
+    let mimeType = "image/jpeg";
+    try {
+      const meta = await sharp(buffer).metadata();
+      if (meta.format) mimeType = `image/${meta.format === "jpg" ? "jpeg" : meta.format}`;
+    } catch (_) {}
+    const base64 = buffer.toString("base64");
+    const prompt = `This photo is exactly ${width} pixels wide and ${height} pixels tall. Find the main newsworthy subject (usually a person's face/head, the most prominent person in focus). Respond ONLY with compact valid JSON, no markdown, no code fences, no explanation, using PIXEL coordinates in that exact ${width}x${height} coordinate system (NOT normalized, NOT 0-1, real pixel integers): {"found":true,"x":123,"y":45,"w":200,"h":260} where x,y is the top-left pixel of a bounding box around the subject's head and face, and w,h is its width and height in pixels. If no clear single subject, respond {"found":false}.`;
+    const body = {
+      contents: [{ role: "user", parts: [
+        { text: prompt },
+        { inline_data: { mime_type: mimeType, data: base64 } }
+      ] }],
+      generationConfig: { temperature: 0, maxOutputTokens: 150 }
+    };
+    for (const key of keys) {
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 6000);
+        const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-lite-latest:generateContent?key=${key}`, {
+          method: "POST",
+          signal: controller.signal,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body)
+        });
+        clearTimeout(timer);
+        if (!res.ok) { if ([429, 503, 401, 403].includes(res.status)) continue; return null; }
+        const d = await res.json();
+        const text = d.candidates?.[0]?.content?.parts?.[0]?.text || "";
+        const m = text.match(/\{[^}]+\}/);
+        if (!m) return null;
+        const j = JSON.parse(m[0]);
+        if (!j?.found) return null;
+        const x = Number(j.x), y = Number(j.y), w = Number(j.w), h = Number(j.h);
+        if (![x, y, w, h].every(Number.isFinite) || w <= 0 || h <= 0) return null;
+        // Sanidade: tem que caber dentro da própria foto, senão é lixo.
+        if (x < -width || y < -height || x > width || y > height || w > width * 1.5 || h > height * 1.5) return null;
+        return { x: Math.max(0, x), y: Math.max(0, y), w, h };
+      } catch (_) { continue; }
+    }
+    return null;
+  } catch (_) {
+    return null;
+  }
+}
+// Rect (em pixel, espaço da foto já rotacionada) que mantém o sujeito
+// inteiro dentro de um recorte com a proporção alvo, centrado nele —
+// nunca distorce (sempre usa a mesma proporção width/height pedida).
+function _computeSubjectCropRect(w, h, width, height, box) {
+  const targetAspect = width / height;
+  const cx = box.x + box.w / 2;
+  const cy = box.y + box.h / 2;
+  let cw, ch;
+  if (w / h > targetAspect) { ch = h; cw = Math.round(h * targetAspect); }
+  else { cw = w; ch = Math.round(w / targetAspect); }
+  cw = Math.max(1, Math.min(cw, w));
+  ch = Math.max(1, Math.min(ch, h));
+  let left = Math.round(cx - cw / 2);
+  let top = Math.round(cy - ch / 2);
+  left = Math.max(0, Math.min(w - cw, left));
+  top = Math.max(0, Math.min(h - ch, top));
+  return { left, top, width: cw, height: ch };
+}
+
 // 01/12/2026 — Roberto: "faço recorte, reseto o original, mudo a legenda,
 // faço o que eu quiser" — editor manual de recorte do Feed, mesmo
 // vocabulário de fração (0 a 0.6 por lado) já usado pelo editor de Reels
 // (reelLayoutAuto/_reelsSanitizarLayout em api/manage.js), aplicado à foto
 // ANTES do cover-resize automático. Sem crop (null/undefined/tudo zero) =
-// comportamento de sempre (cover + attention, escolha automática do
-// melhor enquadramento). Orientação (.rotate()) é resolvida primeiro, pra
-// as frações do crop valerem sobre a imagem já na orientação visual real.
+// agora tenta achar o sujeito de verdade antes de qualquer coisa (ver
+// findSubjectBoxGemini acima, 15/12/2026); só cai na heurística cega
+// (cover + attention) se isso falhar. Orientação (.rotate()) é resolvida
+// primeiro, pra as frações do crop valerem sobre a imagem já na orientação
+// visual real.
 async function buildCroppedPhoto(source, width, height, crop) {
   const temCrop = crop && (crop.l || crop.t || crop.r || crop.b);
   const { data: rotated, info } = await sharp(source).rotate().toBuffer({ resolveWithObject: true });
   let pipeline = sharp(rotated);
+  let usouSujeito = false;
   if (temCrop) {
     const w = info.width || 1;
     const h = info.height || 1;
@@ -809,6 +921,13 @@ async function buildCroppedPhoto(source, width, height, crop) {
     const cw = Math.max(1, w - left - Math.round(w * (crop.r || 0)));
     const ch = Math.max(1, h - top - Math.round(h * (crop.b || 0)));
     pipeline = pipeline.extract({ left, top, width: cw, height: ch });
+  } else {
+    const box = await findSubjectBoxGemini(rotated, info.width || 0, info.height || 0);
+    if (box) {
+      const rect = _computeSubjectCropRect(info.width || 1, info.height || 1, width, height, box);
+      pipeline = pipeline.extract(rect);
+      usouSujeito = true;
+    }
   }
   // 09/12/2026 — Roberto, após o fix da moldura (foto a 95% do quadro):
   // "Não é só isso. Está ruim de definição!!!!". Causa real: a foto agora
@@ -824,7 +943,7 @@ async function buildCroppedPhoto(source, width, height, crop) {
   // original, senão reforça ruído da imagem pequena em vez da definição
   // real).
   return pipeline
-    .resize(width, height, { fit: "cover", position: temCrop ? "centre" : sharp.strategy.attention })
+    .resize(width, height, { fit: "cover", position: (temCrop || usouSujeito) ? "centre" : sharp.strategy.attention })
     .sharpen({ sigma: 1.1, m1: 0.5, m2: 1.4 })
     .png()
     .toBuffer();
