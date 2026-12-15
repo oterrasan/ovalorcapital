@@ -1183,7 +1183,20 @@ async function runFfmpeg(job, inputPath, overlayPath, outputPath, sourceDims, mo
   // composite.
   if (model) {
     const rect = manualLayout?.rect || model;
-    const crop = manualLayout ? cropFilter + "," : "";
+    // 15/12/2026 — 🔴 bug real confirmado: sem edição manual, o recorte de
+    // segurança contra marca d'água de terceiro (cropTop/Bottom/Left/Right,
+    // já calculado acima por orientação) era completamente IGNORADO —
+    // "manualLayout ? cropFilter+"," : """ só incluía o corte quando
+    // Roberto editava. Resultado: todo Reel vertical automático (a imensa
+    // maioria) saía sem nenhum recorte de segurança. Pra vertical
+    // (!model.compact), aplicar sempre é seguro: o scale final
+    // (increase+crop pro tamanho exato do rect) nunca distorce, não importa
+    // o AR de entrada. Horizontal fica de fora por ora — lá o scale final é
+    // um stretch sem crop (rect.w/h já calculado pro AR original sem
+    // corte); aplicar o corte aqui mudaria o AR efetivo e distorceria a
+    // imagem — corrigir isso exige recalcular rect.w/h a partir das
+    // dimensões JÁ cortadas, fora do escopo desta correção.
+    const crop = (manualLayout || !model.compact) ? cropFilter + "," : "";
     const scale = manualLayout || !model.compact
       ? `scale=${rect.w}:${rect.h}:force_original_aspect_ratio=increase:flags=lanczos,crop=${rect.w}:${rect.h}`
       : `scale=${rect.w}:${rect.h}:flags=lanczos`;
