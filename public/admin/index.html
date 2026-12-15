@@ -5908,7 +5908,19 @@ const FEED_MIN_PX = 40; // tamanho mínimo da foto no quadro (px de referência 
 // já refletindo esse estado real (oculta:false, estilo:'moldura',
 // cor_fundo igual a MOLDURA_YELLOW em core/instagram_image.js), pra não
 // surpreender Roberto com uma prévia diferente do que já está no ar.
-const FEED_HEADLINE_PADRAO = { oculta: false, texto: '', maiusculas: true, tamanho: null, largura: null, x: null, y: null, cor: '#000000', cor_destaque: '#f28c22', fonte: 'inter', estilo: 'moldura', cor_fundo: '#F7FA14', highlights: null };
+// 15/12/2026 — Roberto, com print real: ao abrir "Ajustar" num post sem
+// manchete customizada, a prévia aqui sempre mostrava a tarja AMARELA
+// antiga ("volta pro template anterior") — porque este default nunca foi
+// atualizado desde a reescrita de 14/12/2026 que trocou o automático de
+// verdade (buildMolduraHeadlineLayers, core/instagram_image.js) pra caixa
+// branca/texto preto/destaque vermelho. O servidor sempre esteve certo
+// (confirmado com imagem real publicada); só esta prévia client-side
+// (usada SÓ pra posicionar a manchete no editor, nunca pro render real)
+// estava com a cor errada. Ajustado pra bater com o automático real —
+// nunca fica 100% idêntico pixel a pixel (é moldura/caixa colorida, o
+// automático real não tem o mesmo código de desenho), mas pelo menos não
+// mostra mais amarelo onde hoje é branco.
+const FEED_HEADLINE_PADRAO = { oculta: false, texto: '', maiusculas: true, tamanho: null, largura: null, x: null, y: null, cor: '#000000', cor_destaque: '#FF1A1A', fonte: 'inter', estilo: 'moldura', cor_fundo: '#ffffff', highlights: null };
 const FEED_FRAME_INSET = 108; // moldura + passe-partout até a foto real
 const FEED_PHOTO = { x: FEED_FRAME_INSET, y: FEED_FRAME_INSET, w: FEED_W - FEED_FRAME_INSET * 2, h: FEED_H - FEED_FRAME_INSET * 2 }; // 864x1134 — SEMPRE fixa, nunca move/redimensiona (sem "rect" livre como no Reel)
 const FEED_BORDA_MARGEM = 55, FEED_BORDA_ESPESSURA = 18;
