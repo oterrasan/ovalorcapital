@@ -5,49 +5,5 @@ jobs:
   diag:
     runs-on: ubuntu-latest
     steps:
-      - name: Testar deteccao de sujeito (prompt com dimensoes explicitas, pixels)
-        env:
-          OVC_ADMIN_TOKEN: ${{ secrets.OVC_ADMIN_TOKEN }}
-        run: |
-          set -e
-          KEYRESP=$(curl -sS "https://www.ovalorcapital.com.br/api/manage?action=get_admin_key&token=${OVC_ADMIN_TOKEN}")
-          SKEY=$(node -e "try{console.log(JSON.parse(process.argv[1]).key||'')}catch(e){console.log('')}" "$KEYRESP")
-          if [ -n "$SKEY" ]; then echo "::add-mask::$SKEY"; fi
-
-          GEMKEYS=$(curl -sS "https://yntwvfcxjardzafdqanj.supabase.co/rest/v1/config?select=key,value&key=in.(GEMINI_API_KEY,GEMINI_API_KEY_2)" \
-            -H "apikey: ${SKEY}" -H "Authorization: Bearer ${SKEY}")
-          GK1=$(echo "$GEMKEYS" | node -e "let d='';process.stdin.on('data',c=>d+=c);process.stdin.on('end',()=>{const r=JSON.parse(d);const k=r.find(x=>x.key==='GEMINI_API_KEY');console.log(k?k.value:'')})")
-          GK2=$(echo "$GEMKEYS" | node -e "let d='';process.stdin.on('data',c=>d+=c);process.stdin.on('end',()=>{const r=JSON.parse(d);const k=r.find(x=>x.key==='GEMINI_API_KEY_2');console.log(k?k.value:'')})")
-          if [ -n "$GK1" ]; then echo "::add-mask::$GK1"; fi
-          if [ -n "$GK2" ]; then echo "::add-mask::$GK2"; fi
-
-          # 3 fotos reais pra testar: a da Carmen Lucia (paisagem larga, o caso que falhou)
-          # + 2 outras já remontadas nesta sessao, pra ver se o prompt generaliza.
-          curl -sS "https://yntwvfcxjardzafdqanj.supabase.co/storage/v1/object/public/post-images/imagens/ddc2470cb072.webp" -o carmen.webp
-          node -e "console.log(require('fs').statSync('carmen.webp').size)"
-
-          node << 'NODEEOF'
-          const fs = require('fs');
-          const W = 1200, H = 675; // dimensao real conhecida desta foto (sharp ja daria isso em produção)
-          const prompt = `This photo is exactly ${W} pixels wide and ${H} pixels tall. Find the main newsworthy subject (usually a person's face/head, the most prominent person in focus). Respond ONLY with compact valid JSON, no markdown, no code fences, no explanation, using PIXEL coordinates in that exact ${W}x${H} coordinate system (NOT normalized, NOT 0-1, real pixel integers): {"found":true,"x":123,"y":45,"w":200,"h":260} where x,y is the top-left pixel of a bounding box around the subject's head and face, and w,h is its width and height in pixels. If no clear single subject, respond {"found":false}.`;
-          const b64 = fs.readFileSync('carmen.webp').toString('base64');
-          const body = {
-            contents: [{ role: 'user', parts: [ { text: prompt }, { inline_data: { mime_type: 'image/webp', data: b64 } } ] }],
-            generationConfig: { temperature: 0, maxOutputTokens: 150 }
-          };
-          fs.writeFileSync('body.json', JSON.stringify(body));
-          NODEEOF
-
-          for KEY in "$GK1" "$GK2"; do
-            if [ -z "$KEY" ]; then continue; fi
-            echo "=== tentativa ==="
-            curl -sS -X POST "https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-lite-latest:generateContent?key=${KEY}" \
-              -H "Content-Type: application/json" -d @body.json --max-time 20 | node -e "
-                let d='';process.stdin.on('data',c=>d+=c);process.stdin.on('end',()=>{
-                  try {
-                    const j = JSON.parse(d);
-                    const t = j.candidates?.[0]?.content?.parts?.[0]?.text || '';
-                    console.log('RAW_TEXT:', t);
-                  } catch(e) { console.log('PARSE_FAIL', d.slice(0,300)); }
-                });"
-          done
+      - name: Nada a fazer no momento
+        run: echo "placeholder inerte — usado só sob demanda para diagnosticos pontuais"
