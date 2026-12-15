@@ -57,7 +57,7 @@ function escapeXml(value) {
 // duplicada aqui de propósito: script standalone do GitHub Actions, sem
 // import de core/ pra não acoplar os dois pipelines de render (mesmo
 // padrão de duplicação deliberada já usado em core/brasilonMirror.js).
-const HIGHLIGHT_COLOR = "#f28c22";
+const HIGHLIGHT_COLOR = "#FF1A1A"; // 15/12/2026 — era laranja; os 2 Reels de referência reais (Roberto) mostram vermelho puro, igual ao Feed.
 const STOPWORDS = new Set([
   "A", "O", "AS", "OS", "UM", "UMA", "UNS", "UMAS",
   "DE", "DA", "DO", "DAS", "DOS", "E", "EM", "NO", "NA", "NOS", "NAS",

@@ -423,7 +423,7 @@ function renderMolduraLineMarkup(line, highlightWord, state) {
 // de destaque em vermelho, substituindo o efeito de halo (ver comentário
 // em MOLDURA_BOX acima — pedido explícito de Roberto com 2 prints
 // comparando o resultado real vs. a referência desejada).
-async function buildMolduraHeadlineLayers(title) {
+async function buildMolduraHeadlineLayers(title, bottomAnchorOverride) {
   const normalized = String(title || "").replace(/\s+/g, " ").trim().toUpperCase();
   if (!normalized) return [];
   const box = MOLDURA_BOX;
@@ -455,7 +455,8 @@ async function buildMolduraHeadlineLayers(title) {
   const pillW = Math.min(PHOTO_WIDTH, textW + box.padX * 2);
   const pillH = textH + box.padY * 2;
   const pillLeft = Math.max(0, Math.round((W - pillW) / 2));
-  const pillTop = Math.max(PHOTO_TOP, box.bottomAnchor - pillH);
+  const bottomAnchor = bottomAnchorOverride || box.bottomAnchor;
+  const pillTop = Math.max(PHOTO_TOP, bottomAnchor - pillH);
   const textLeft = Math.max(0, Math.round((W - textW) / 2));
   const textTop = pillTop + box.padY;
   const shadowBlur = px(6);
@@ -854,7 +855,74 @@ async function downloadImage(url) {
   }
 }
 
-export async function buildInstagramImageBuffer(sourceUrl, { title, bold, tags, crop, layout, headline, bordaCor } = {}) {
+// ══════════════════════════════════════════════════════════════════════
+// RETRATO CIRCULAR + NOME/CARGO DO COLUNISTA — 15/12/2026, medido por
+// pixel em 13 PNGs reais do Canva (Roberto): badge "COLUNISTA" a ~73,3% da
+// altura do quadro de foto, círculo (anel dourado) centrado a ~84,3%,
+// diâmetro ~12,3% da largura, nome+cargo logo abaixo. Institucional (sem
+// colunista) nunca chama isto — zero diferença pra esse caso.
+const SIGNATURE_BADGE_TOP_FRAC = 0.733;
+const SIGNATURE_CIRCLE_CENTER_FRAC = 0.843;
+const SIGNATURE_CIRCLE_DIAM_FRAC = 0.123;
+async function buildColunistaSignatureLayers(colunista) {
+  if (!colunista?.fotoUrl || !colunista?.nome) return { layers: [], shadowTop: null };
+  const centerX = PHOTO_LEFT + Math.round(PHOTO_WIDTH / 2);
+  const diam = Math.round(PHOTO_WIDTH * SIGNATURE_CIRCLE_DIAM_FRAC);
+  const radius = Math.round(diam / 2);
+  const circleCenterY = PHOTO_TOP + Math.round(PHOTO_HEIGHT_FRAMED * SIGNATURE_CIRCLE_CENTER_FRAC);
+  const badgeTop = PHOTO_TOP + Math.round(PHOTO_HEIGHT_FRAMED * SIGNATURE_BADGE_TOP_FRAC);
+
+  // badge "COLUNISTA" — retângulo fino com borda branca, mesmo estilo medido
+  const badgeText = await sharp({
+    text: { text: `<span foreground="#ffffff" weight="700">COLUNISTA</span>`, font: `Inter ${px(17)}`, fontfile: HEADLINE_FONT_PATH, align: "center", rgba: true, dpi: 72, wrap: "none" }
+  }).png().toBuffer();
+  const badgeTextMeta = await sharp(badgeText).metadata();
+  const padX = px(16), padY = px(10);
+  const badgeW = (badgeTextMeta.width || 0) + padX * 2;
+  const badgeH = (badgeTextMeta.height || 0) + padY * 2;
+  const badgeBox = await sharp(Buffer.from(
+    `<svg width="${badgeW}" height="${badgeH}" xmlns="http://www.w3.org/2000/svg">` +
+    `<rect x="1" y="1" width="${badgeW - 2}" height="${badgeH - 2}" fill="none" stroke="#ffffff" stroke-width="${px(1.5)}"/></svg>`
+  )).png().toBuffer();
+  const badgeLeft = centerX - Math.round(badgeW / 2);
+
+  // retrato circular com anel dourado fino, igual moldura externa
+  let circleLayer = null;
+  try {
+    const authorPhoto = await downloadImage(colunista.fotoUrl);
+    const circleMask = Buffer.from(`<svg width="${diam}" height="${diam}"><circle cx="${radius}" cy="${radius}" r="${radius}" fill="#fff"/></svg>`);
+    const circlePhoto = await sharp(authorPhoto).rotate().resize(diam, diam, { fit: "cover" })
+      .composite([{ input: circleMask, blend: "dest-in" }]).png().toBuffer();
+    const ringW = px(3);
+    const ring = Buffer.from(`<svg width="${diam + ringW * 2}" height="${diam + ringW * 2}"><circle cx="${radius + ringW}" cy="${radius + ringW}" r="${radius + ringW / 2}" fill="none" stroke="${FRAME_BORDA_COR}" stroke-width="${ringW}"/></svg>`);
+    circleLayer = [
+      { input: ring, left: centerX - radius - ringW, top: circleCenterY - radius - ringW },
+      { input: circlePhoto, left: centerX - radius, top: circleCenterY - radius }
+    ];
+  } catch (_) {
+    // sem foto acessível — segue só com badge+nome, nunca quebra a arte inteira
+  }
+
+  // nome + cargo numa única linha centrada ("Nome, cargo"), igual Canva
+  const assinaturaMarkup = colunista.cargo
+    ? `<span foreground="#ffffff" weight="700">${escapeXml(colunista.nome)}</span><span foreground="#ffffff" weight="500">, ${escapeXml(colunista.cargo)}</span>`
+    : `<span foreground="#ffffff" weight="700">${escapeXml(colunista.nome)}</span>`;
+  const nomeBuf = await sharp({
+    text: { text: assinaturaMarkup, font: `Inter ${px(20)}`, fontfile: HEADLINE_FONT_PATH, align: "center", rgba: true, dpi: 72, wrap: "none" }
+  }).png().toBuffer();
+  const nomeMeta = await sharp(nomeBuf).metadata();
+  const nomeTop = circleCenterY + radius + px(28);
+
+  const layers = [
+    { input: badgeBox, left: badgeLeft, top: badgeTop },
+    { input: badgeText, left: centerX - Math.round((badgeTextMeta.width || 0) / 2), top: badgeTop + padY },
+    ...(circleLayer || []),
+    { input: nomeBuf, left: centerX - Math.round((nomeMeta.width || 0) / 2), top: nomeTop }
+  ];
+  return { layers, shadowTop: badgeTop - px(90) };
+}
+
+export async function buildInstagramImageBuffer(sourceUrl, { title, bold, tags, crop, layout, headline, bordaCor, colunista } = {}) {
   const source = await downloadImage(sourceUrl);
 
   if (bold) {
@@ -942,11 +1010,12 @@ export async function buildInstagramImageBuffer(sourceUrl, { title, bold, tags, 
   // 01/12/2026 — sem `headline` (caso de sempre) continua indo pra
   // buildMolduraHeadlineLayers() automática, intocada; headline
   // customizado (editor, paridade com Reels) vai pro builder novo.
-  const [frameBg, frameBorder, headlineLayers, badgeLayers] = await Promise.all([
+  const [frameBg, frameBorder, headlineLayers, badgeLayers, signature] = await Promise.all([
     buildFrameBackground(),
     buildFrameBorderLayer(bordaCor),
-    headline ? buildFeedHeadlineLayer(title, headline) : buildMolduraHeadlineLayers(title),
-    buildCategoryBadgeLayers(tags, badgeTop)
+    headline ? buildFeedHeadlineLayer(title, headline) : buildMolduraHeadlineLayers(title, colunista?.fotoUrl ? (PHOTO_TOP + Math.round(PHOTO_HEIGHT_FRAMED * SIGNATURE_BADGE_TOP_FRAC) - px(28)) : null),
+    buildCategoryBadgeLayers(tags, badgeTop),
+    buildColunistaSignatureLayers(colunista)
   ]);
   // Sombra leve só atrás do header (foto sem rodapé — nada pra escurecer
   // na base), mesmo espírito da sombra dos Reels, calibrada pro bloco
@@ -963,27 +1032,46 @@ export async function buildInstagramImageBuffer(sourceUrl, { title, bold, tags, 
       <rect width="${PHOTO_WIDTH}" height="${headerShadowH}" fill="url(#g)"/>
     </svg>`)).png().toBuffer();
 
+  // Sombra inferior — só quando há colunista (retrato+nome precisam de
+  // contraste sobre a foto), mesma lógica do headerShadow, invertida.
+  let bottomShadowLayer = null;
+  if (signature.shadowTop != null) {
+    const bottomShadowH = PHOTO_TOP + PHOTO_HEIGHT_FRAMED - signature.shadowTop;
+    const bottomShadow = await sharp(Buffer.from(`
+      <svg width="${PHOTO_WIDTH}" height="${bottomShadowH}" xmlns="http://www.w3.org/2000/svg">
+        <defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#000000" stop-opacity="0"/>
+          <stop offset="35%" stop-color="#000000" stop-opacity="0.25"/>
+          <stop offset="100%" stop-color="#000000" stop-opacity="0.62"/>
+        </linearGradient></defs>
+        <rect width="${PHOTO_WIDTH}" height="${bottomShadowH}" fill="url(#g)"/>
+      </svg>`)).png().toBuffer();
+    bottomShadowLayer = { input: bottomShadow, left: PHOTO_LEFT, top: signature.shadowTop };
+  }
+
   const photoLayer = await clipLayerToCanvas(photo, frameRect.left, frameRect.top, W, H);
   return sharp({ create: { width: W, height: H, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 1 } } })
     .composite([
       { input: frameBg, left: 0, top: 0 },
       photoLayer,
       { input: headerShadow, left: PHOTO_LEFT, top: PHOTO_TOP },
+      ...(bottomShadowLayer ? [bottomShadowLayer] : []),
       { input: topBrand, top: topBrandTop, left: topBrandLeft },
       { input: wordmarkBuf, top: wordmarkTop, left: wordmarkLeft },
       ...badgeLayers,
       ...headlineLayers,
+      ...signature.layers,
       { input: frameBorder, left: 0, top: 0 }
     ])
     .jpeg({ quality: 100, chromaSubsampling: "4:4:4" })
     .toBuffer();
 }
 
-export async function prepareInstagramImage({ sourceUrl, postId, supabase, title, bold, tags, crop, layout, headline, bordaCor }) {
+export async function prepareInstagramImage({ sourceUrl, postId, supabase, title, bold, tags, crop, layout, headline, bordaCor, colunista }) {
   if (!sourceUrl || !/^https?:\/\//i.test(sourceUrl)) throw new Error("instagram_source_image_invalid");
   if (!postId) throw new Error("instagram_post_id_missing");
 
-  const buffer = await buildInstagramImageBuffer(sourceUrl, { title, bold, tags, crop, layout, headline, bordaCor });
+  const buffer = await buildInstagramImageBuffer(sourceUrl, { title, bold, tags, crop, layout, headline, bordaCor, colunista });
   // inclui a categoria resolvida da flag, o recorte/posição manual, a
   // manchete customizada e a cor da borda (se houver) no hash — se o post
   // trocar de categoria, ou Roberto ajustar/resetar qualquer um desses,
@@ -996,7 +1084,8 @@ export async function prepareInstagramImage({ sourceUrl, postId, supabase, title
       JSON.stringify(crop || null),
       JSON.stringify(layout || null),
       JSON.stringify(headline || null),
-      bordaCor || ""
+      bordaCor || "",
+      colunista?.nome || "", colunista?.fotoUrl || ""
     ].join("\n"))
     .digest("hex")
     .slice(0, 10);
