@@ -4,6 +4,23 @@ on:
 jobs:
   diag:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - name: Nada a fazer no momento
-        run: echo "placeholder inerte — usado só sob demanda para diagnosticos pontuais"
+      - name: Reels OVC — regenerar nao publicados (dry primeiro, depois real)
+        env:
+          OVC_ADMIN_TOKEN: ${{ secrets.OVC_ADMIN_TOKEN }}
+        run: |
+          echo "=== DRY RUN (so conta, nada muda) ==="
+          curl -sS -X POST "https://www.ovalorcapital.com.br/api/manage" \
+            -H "Content-Type: application/json" \
+            -H "Authorization: Bearer ${OVC_ADMIN_TOKEN}" \
+            -d '{"action":"reels_regenerar_nao_publicados","dry":true}' \
+            --max-time 55 \
+            -w "\nHTTP_STATUS:%{http_code}\n"
+          echo "=== EXECUCAO REAL (volta pra fila de montagem com o template atual) ==="
+          curl -sS -X POST "https://www.ovalorcapital.com.br/api/manage" \
+            -H "Content-Type: application/json" \
+            -H "Authorization: Bearer ${OVC_ADMIN_TOKEN}" \
+            -d '{"action":"reels_regenerar_nao_publicados","dry":false}' \
+            --max-time 55 \
+            -w "\nHTTP_STATUS:%{http_code}\n"
