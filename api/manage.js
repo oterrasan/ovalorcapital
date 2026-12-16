@@ -1320,7 +1320,8 @@ function _igCronAuthorized(req, body) {
 const IG_AUTO_CONFIG_KEYS = [
   "IG_AUTOMATION_ENABLED", "IG_AUTOMATION_INTERVAL",
   "IG_AUTOMATION_DAILY_LIMIT", "IG_AUTOMATION_CATEGORIES",
-  "IG_AUTOMATION_LAST_RUN", "IG_PUBLICADOR_FEED"
+  "IG_AUTOMATION_LAST_RUN", "IG_PUBLICADOR_FEED",
+  "IG_AUTOMATION_FEED_AUTO_APROVA"
 ];
 
 async function _igAutoConfig() {
@@ -1350,7 +1351,16 @@ async function _igAutoConfig() {
     dailyLimit: Number.isFinite(dailyLimit) ? Math.max(0, Math.floor(dailyLimit)) : IG_AUTO_LIMITE_DIARIO,
     categories: new Set(categories),
     lastRun: Number(latest.IG_AUTOMATION_LAST_RUN || 0),
-    feedPublisher: _igNormalizarPublicador(latest.IG_PUBLICADOR_FEED)
+    feedPublisher: _igNormalizarPublicador(latest.IG_PUBLICADOR_FEED),
+    // 16/12/2026 — Roberto, depois de confirmar que o template novo (crop
+    // via Gemini Vision + caixa branca) está correto: "AGORA O LAYOUT ETÁ
+    // CORRETO ENTAO LIBERA!!!! NAO DA PRA EU FICAR APROVANDO UM A UM." —
+    // reverte, só pro Feed, a exigência de aprovação manual criada em
+    // 30/11/2026 (ver comentário em FEED_TEMPLATE_VERSION acima). Default
+    // "off" (continua exigindo aprovação) até ele ligar — nunca muda
+    // comportamento de quem não setou essa chave. Toggle próprio no admin
+    // (Automação Instagram → card Feed → "Publicar sem aprovar").
+    autoAprova: latest.IG_AUTOMATION_FEED_AUTO_APROVA === "on"
   };
 }
 
@@ -1970,18 +1980,33 @@ async function _feedPublicarAgora(post, account, opts, templateAtual) {
 // Wrapper usado pelos caminhos que escolhem o post SOZINHOS, sem Roberto
 // ter decidido aquele item específico: a descoberta automática
 // (_igAutoProcessAccount) e handleFeedRemontar/handleFeedSetAdjustments
-// indiretamente (via _prepararFeedParaAprovacao). Exige aprovado===true —
-// ver bloco de comentário de 30/11/2026 em FEED_TEMPLATE_VERSION acima —
-// senão só prepara (nunca publica sozinho). A fila prioritária
-// (handleIgPriorityPublish) NÃO usa este wrapper — ela chama
-// _feedPublicarAgora direto, porque selecionar um lote em Postagens já É
-// a aprovação do Roberto pra aqueles itens (ver comentário em
-// _feedPublicarAgora).
+// indiretamente (via _prepararFeedParaAprovacao). Com aprovado!==true:
+// SEM opts.autoAprova (default) — só prepara e espera clique no admin,
+// mesmo comportamento criado em 30/11/2026 (ver FEED_TEMPLATE_VERSION
+// acima). COM opts.autoAprova (toggle "Publicar sem aprovar" ligado,
+// 16/12/2026 — Roberto, depois de confirmar o template novo: "o layout tá
+// correto, libera, não dá pra eu ficar aprovando um a um") — publica na
+// hora, reusando a imagem/legenda recém-renderizada, sem esperar clique
+// nenhum. A fila prioritária (handleIgPriorityPublish) NÃO usa este
+// wrapper — ela chama _feedPublicarAgora direto, porque selecionar um
+// lote em Postagens já É a aprovação do Roberto pra aqueles itens (ver
+// comentário em _feedPublicarAgora).
 async function _publicarPostFeedAutomatico(post, account, opts) {
   const metricsAtual = parseJsonMaybe(post.metrics, {});
   const templateAtual = _feedTemplate(metricsAtual);
   if (!(templateAtual?.aprovado === true)) {
-    return await _prepararFeedParaAprovacao(post, account, metricsAtual, templateAtual, opts?.logTag || "[ig-auto]");
+    const resultadoPreparo = await _prepararFeedParaAprovacao(post, account, metricsAtual, templateAtual, opts?.logTag || "[ig-auto]");
+    // 16/12/2026 — com opts.autoAprova ligado (toggle "Publicar sem
+    // aprovar", ver _igAutoConfig/settings.autoAprova), não para na
+    // preparação: publica na hora, reusando a MESMA imagem/legenda que
+    // acabou de ser renderizada/congelada acima — nunca regenera de novo,
+    // mesma garantia de "o que foi montado é o que vai ao ar" que já
+    // valia pro fluxo aprovado manualmente.
+    if (!opts?.autoAprova || !resultadoPreparo.ok || !resultadoPreparo.template || resultadoPreparo.template.status !== "ready") {
+      return resultadoPreparo;
+    }
+    const postComTemplateFresco = { ...post, metrics: resultadoPreparo.metrics || metricsAtual };
+    return await _feedPublicarAgora(postComTemplateFresco, account, opts, resultadoPreparo.template);
   }
   return await _feedPublicarAgora(post, account, opts, templateAtual);
 }
@@ -2011,7 +2036,7 @@ async function _publicarPostFeedAutomatico(post, account, opts) {
 async function _prepararFeedParaAprovacao(post, account, metricsAtual, templateAtual, logTag) {
   const username = String(account.username || "").replace(/^@/, "").toLowerCase();
   if (templateAtual?.status === "ready" && templateAtual?.version === FEED_TEMPLATE_VERSION) {
-    return { ok: true, skipped: true, reason: "aguardando_aprovacao_no_admin", post_id: post.id, titulo: post.titulo };
+    return { ok: true, skipped: true, reason: "aguardando_aprovacao_no_admin", post_id: post.id, titulo: post.titulo, template: templateAtual, metrics: metricsAtual };
   }
   const layout = templateAtual?.layout || (templateAtual?.crop ? { crop: templateAtual.crop, rect: null } : null);
   const headline = templateAtual?.headline || null;
@@ -2040,7 +2065,7 @@ async function _prepararFeedParaAprovacao(post, account, metricsAtual, templateA
     const { error } = await supabase.from("posts").update({ metrics: { ...metricsAtual, instagram_feed_template: novoTemplate }, updated_at: now }).eq("id", post.id);
     if (error) throw error;
     await writeLog("info", `${logTag} @${username} pronto pra aprovação: ${post.titulo}`);
-    return { ok: true, prepared: true, aguardando_aprovacao: true, post_id: post.id, titulo: post.titulo, account_id: account.id, username };
+    return { ok: true, prepared: true, aguardando_aprovacao: true, post_id: post.id, titulo: post.titulo, account_id: account.id, username, template: novoTemplate, metrics: { ...metricsAtual, instagram_feed_template: novoTemplate } };
   } catch (e) {
     const safeError = redactSecrets(e?.message || String(e));
     try {
@@ -2091,7 +2116,7 @@ async function _igAutoProcessAccount(account, candidatos, settings, agoraMs) {
     })
     .sort((a, b) => (Date.parse(_feedTemplate(parseJsonMaybe(a.metrics, {}))?.aprovado_em || "") || 0) - (Date.parse(_feedTemplate(parseJsonMaybe(b.metrics, {}))?.aprovado_em || "") || 0));
   if (aprovadosProntos.length) {
-    const resultado = await _publicarPostFeedAutomatico(aprovadosProntos[0], account, { logTag: "[ig-auto]", publishedVia: "ig_auto_publish" });
+    const resultado = await _publicarPostFeedAutomatico(aprovadosProntos[0], account, { logTag: "[ig-auto]", publishedVia: "ig_auto_publish", autoAprova: settings.autoAprova });
     if (resultado.ok && resultado.published) return { ...resultado, publicados_hoje: publicadosHoje + 1 };
     return resultado;
   }
@@ -2201,7 +2226,7 @@ async function _igAutoProcessAccount(account, candidatos, settings, agoraMs) {
     return { ok: true, skipped: true, reason: "nenhum_candidato_recente_elegivel", account_id: account.id, username, janela_horas: IG_AUTO_JANELA_HORAS, publicados_hoje: publicadosHoje };
   }
 
-  const resultado = await _publicarPostFeedAutomatico(post, account, { logTag: "[ig-auto]", publishedVia: "ig_auto_publish" });
+  const resultado = await _publicarPostFeedAutomatico(post, account, { logTag: "[ig-auto]", publishedVia: "ig_auto_publish", autoAprova: settings.autoAprova });
   if (resultado.ok && resultado.published) {
     return { ...resultado, publicados_hoje: publicadosHoje + 1 };
   }
