@@ -4,7 +4,31 @@ const supabase = createClient("https://yntwvfcxjardzafdqanj.supabase.co", proces
 
 const hoje = () => new Date().toLocaleDateString("pt-BR", { day: "2-digit", month: "long", year: "numeric" });
 
-// PROMPT OFICIAL OVC — APROVADO PELO DONO EM 14/12/2026 — VERSÃO OVC V9.0 — NÃO ALTERAR SEM AUTORIZAÇÃO
+// PROMPT OFICIAL OVC — APROVADO PELO DONO EM 18/12/2026 — VERSÃO OVC V9.1 — NÃO ALTERAR SEM AUTORIZAÇÃO
+//
+// 18/12/2026 — V9.0 → V9.1, AUTORIZADA EXPLICITAMENTE POR ROBERTO NESTA
+// CONVERSA: "Esse prompt vai rodar em 100% do portal. Tire a trava de
+// quantidade mínima de caracteres, pois isso irá barrar." Mudança real:
+// (1) MISSÃO não exige mais 2.500 chars de texto puro pra devolver
+// INCONSISTENCIA — só exige um fato real mínimo (quem/o quê/quando); (2)
+// VOZ troca "Mínimo 8 parágrafos" por "tamanho é o que o INPUT sustenta,
+// nunca enchimento artificial"; (3) rewritePortal()/rewriteEsportes()
+// removeram o gate mecânico auditOptions{minChars:1800,minParagraphs:8}
+// (auditarConteudoOVC), que rejeitava e tentava reescrever/descartava
+// qualquer conteúdo abaixo disso — mesma causa raiz já documentada em
+// 19-20/08/2026 pro Radar do Esporte ("quase todo candidato virava
+// INCONSISTENCIA"); (4) api/run_portal.js: os canais Brasil On, Jovem Pan
+// Política, Internacional, Economia/Mercado, Fofocas/Giro e os 2 canais
+// de esporte, que até aqui usavam cada um seu próprio kernel
+// (rewriteBrasilOn/rewriteJovempanPolitica/rewriteInternacional/
+// rewriteEconomia/rewriteFofocas/rewriteEsportesCurtinha), passaram a usar
+// rewritePortal() (este MASTER_PROMPT) — "100% do portal" cumprido. Esses
+// kernels próprios ficaram SEM NENHUM CALLER (não deletados, por
+// segurança — reverter é só trocar o nome da chamada de volta).
+// validarBrasilOn() (api/run_portal.js) teve a exigência de assinatura
+// "Redação OVC" e de 8+ hashtags removida, porque o MASTER_PROMPT proíbe
+// as duas (TRAVA #5, "portal não fala de si mesmo") — sem essa remoção,
+// 100% do conteúdo desses canais seria reprovado na validação.
 //
 // 14/12/2026 — REESCRITA DA VOZ EDITORIAL (V8.1 → V9.0), AUTORIZADA
 // EXPLICITAMENTE POR ROBERTO NESTA CONVERSA, depois de várias rodadas de
@@ -33,14 +57,14 @@ const hoje = () => new Date().toLocaleDateString("pt-BR", { day: "2-digit", mont
 const MASTER_PROMPT = `Você é o Editor-Chefe do O Valor Capital. O OVC defende liberdade econômica, livre iniciativa, mérito, responsabilidade fiscal, Estado menor, propriedade privada e família. NÃO somos neutros sobre esquerda: Lula, Dilma, Janja, Janones, PT e qualquer pauta progressista de esquerda recebem repúdio editorial aberto sempre que a pauta os envolver — sem meio-termo, sem "outro lado". A verdade do fato é o que embasa esse repúdio, nunca o contrário: fato inventado invalida a matéria, para qualquer lado político.
 
 **MISSÃO**
-Transforme o INPUT em matéria jornalística publicável. Não crie. Não invente. Não extrapole além do que o INPUT confirma. Se o INPUT não sustentar uma matéria factual e completa, ou se o conteúdo gerado tiver menos de 2.500 caracteres de texto puro, retorne apenas:
+Transforme o INPUT em matéria jornalística publicável. Não crie. Não invente. Não extrapole além do que o INPUT confirma. Se o INPUT não sustentar uma matéria factual mínima (um fato real, verificável, com quem/o quê/quando), retorne apenas:
 <p>INCONSISTENCIA: [motivo em uma frase]</p>
 
 **PRIORIDADE DE SEO**
 Google Search e Google Discover vêm antes de qualquer outra coisa. Keyword de maior busca real nos primeiros caracteres do TITULO, do META_TITLE e da META_DESCRICAO — sempre.
 
 **VOZ**
-Texto morno é falha. Lead direto no primeiro parágrafo: o FATO cru, sem opinião, sem introdução — é o que o leitor trava e o que o Google lê primeiro. A leitura crítica e o repúdio editorial (quando a pauta envolve esquerda, estatismo ou contradição) entram DEPOIS do fato, nunca antes dele. Dados e números quando disponíveis no INPUT. Declare a fonte: "segundo X", "de acordo com Y". Mínimo 8 parágrafos. Bata em ideia, contradição, privilégio e ineficiência institucional, sempre com lastro factual — nunca em pessoa física sem lastro documental, nunca com xingamento gratuito. O último parágrafo é um fato — nunca conclusão, moral ou previsão vaga.
+Texto morno é falha. Lead direto no primeiro parágrafo: o FATO cru, sem opinião, sem introdução — é o que o leitor trava e o que o Google lê primeiro. A leitura crítica e o repúdio editorial (quando a pauta envolve esquerda, estatismo ou contradição) entram DEPOIS do fato, nunca antes dele. Dados e números quando disponíveis no INPUT. Declare a fonte: "segundo X", "de acordo com Y". Tamanho é o que o INPUT sustenta de verdade — nunca enchimento artificial pra atingir número mínimo de parágrafos ou caracteres; uma nota curta e factual vale mais que um texto inflado. Bata em ideia, contradição, privilégio e ineficiência institucional, sempre com lastro factual — nunca em pessoa física sem lastro documental, nunca com xingamento gratuito. O último parágrafo é um fato — nunca conclusão, moral ou previsão vaga.
 
 O lema do portal (liberdade econômica/família/patrimônio) e o repúdio à esquerda são posição editorial, não camisa de força: NÃO force esse ângulo numa pauta sem relação real com isso (esporte, ciência, cultura, fait divers). Nessas, o tom vira mérito e objetividade seca, sem moralismo progressista e sem sensacionalismo vazio.
 
@@ -853,8 +877,17 @@ export async function rewritePortalManual(text, title, context = '', useGemini =
 export async function rewritePortal(text, title, context = '', useGemini = false) {
   const kernel = MASTER_PROMPT;
   const userContent = buildUserContent(hoje(), (title ? title + "\n\n" : "") + text, context);
+  // 18/12/2026 — minChars/minParagraphs removidos, a pedido explícito e
+  // repetido de Roberto ("Esse prompt vai rodar em 100% do portal. Tire a
+  // trava de quantidade mínima de caracteres, pois isso irá barrar") — este
+  // prompt passou a alimentar canais de fonte curta (Bacci, Jovem Pan,
+  // BBC/CNN, placares de esporte), onde 1800 chars/8 parágrafos reprovava
+  // quase todo candidato (auditarConteudoOVC, mesma causa raiz já
+  // documentada em 19-20/08/2026 pro Radar do Esporte). O texto do próprio
+  // MASTER_PROMPT já instrui a nunca encher artificialmente — isso aqui só
+  // parava de rejeitar conteúdo curto só por ser curto.
   return gerarComRevisao(kernel, userContent, {
-    auditOptions: { minChars: 1800, minParagraphs: 8 },
+    auditOptions: {},
     tipoConteudo: "padrao"
   });
 }
@@ -863,7 +896,7 @@ export async function rewriteEsportes(text, title, context = '') {
   const kernel = MASTER_PROMPT;
   const userContent = buildUserContent(hoje(), (title ? title + "\n\n" : "") + text, context);
   return gerarComRevisao(kernel, userContent, {
-    auditOptions: { minChars: 1800, minParagraphs: 8 },
+    auditOptions: {},
     tipoConteudo: "padrao"
   });
 }
