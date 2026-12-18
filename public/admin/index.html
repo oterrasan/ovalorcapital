@@ -385,10 +385,13 @@ function Dashboard() {
   const minutosSemPost = ultimoPost ? (Date.now()-new Date(toUtcISO(ultimoPost.created_at)).getTime())/60000 : null;
   const agoraBRT = new Date(Date.now()-3*3600*1000);
   const minutosDesdeMeiaNoiteBRT = agoraBRT.getUTCHours()*60+agoraBRT.getUTCMinutes();
-  // pipeline pausa 00h-06h BRT — só considera "parado" depois de 75min de
-  // folga além da retomada (06h15), pra não alarmar logo ao reativar, quando
-  // o post mais recente ainda é legitimamente da noite anterior
-  const dentroHorarioAtivo = minutosDesdeMeiaNoiteBRT>=(6*60+75);
+  // 18/12/2026 — pipeline roda 06h-17h BRT (vercel.json, PRs #917/#918,
+  // 22/11/2026), nao mais 06h-00h. Sem o limite superior, o alerta disparava
+  // sozinho toda noite das 17h-00h BRT (achado real: issue #1078, minutos
+  // crescendo 320→527→709 sem nenhum problema de verdade). Só considera
+  // "parado" dentro da janela real de geração, com 75min de folga no
+  // início (06h15) pra não alarmar logo ao reativar.
+  const dentroHorarioAtivo = minutosDesdeMeiaNoiteBRT>=(6*60+75) && minutosDesdeMeiaNoiteBRT<(17*60);
   const geracaoParada = !loadingPosts && dentroHorarioAtivo && minutosSemPost!==null && minutosSemPost>60;
 
   const OVC_AO_VIVO=[
@@ -419,7 +422,7 @@ function Dashboard() {
             <div>
               <div style={{color:'#fecaca',fontWeight:800,fontSize:16,letterSpacing:'.01em'}}>ALERTA — GERAÇÃO DE CONTEÚDO PARADA</div>
               <div style={{color:'#fff',fontSize:13.5,marginTop:4,lineHeight:1.5}}>
-                Nenhum post novo nos últimos <b>{Math.round(minutosSemPost)} minutos</b>, mesmo dentro do horário normal de funcionamento (06h–00h BRT). Isso é o mesmo tipo de falha silenciosa — a API responde normal mas não produz nada. Investigue agora: chaves de IA, Supabase ou o próprio pipeline.
+                Nenhum post novo nos últimos <b>{Math.round(minutosSemPost)} minutos</b>, mesmo dentro do horário normal de funcionamento (06h–17h BRT). Isso é o mesmo tipo de falha silenciosa — a API responde normal mas não produz nada. Investigue agora: chaves de IA, Supabase ou o próprio pipeline.
               </div>
             </div>
           </div>

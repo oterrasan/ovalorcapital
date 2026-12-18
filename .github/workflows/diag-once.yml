@@ -5,50 +5,5 @@ jobs:
   diag:
     runs-on: ubuntu-latest
     steps:
-      - name: Checar voz editorial e volume real dos posts recentes
-        env:
-          TOKEN: ${{ secrets.OVC_ADMIN_TOKEN }}
-        run: |
-          node << 'NODEEOF'
-          const BASE = "https://www.ovalorcapital.com.br/api/manage";
-          const TOKEN = process.env.TOKEN;
-          async function getAdminKey() {
-            const res = await fetch(`${BASE}?action=get_admin_key&token=${encodeURIComponent(TOKEN)}`);
-            const j = await res.json();
-            if (!j.ok) throw new Error("get_admin_key falhou: " + JSON.stringify(j));
-            return j.key;
-          }
-          async function supaGet(key, path) {
-            const res = await fetch(`https://yntwvfcxjardzafdqanj.supabase.co/rest/v1/${path}`, {
-              headers: { apikey: key, Authorization: `Bearer ${key}` }
-            });
-            return res.json();
-          }
-          (async () => {
-            const key = await getAdminKey();
-            console.log("ADMIN_KEY_OK");
-
-            // posts das ultimas 48h, qualquer canal, campos reais
-            const posts = await supaGet(key, `posts?select=titulo,user_tags,publish_method,created_at,status,conteudo&order=created_at.desc&limit=20`);
-            if (Array.isArray(posts)) {
-              for (const p of posts) {
-                const snippet = (p.conteudo || "").replace(/<[^>]+>/g, " ").slice(0, 160);
-                console.log(`POST | ${p.created_at} | ${p.status} | ${p.publish_method} | tags=${JSON.stringify(p.user_tags)} | "${p.titulo}" | ${snippet}`);
-              }
-            } else {
-              console.log("POSTS_ERRO:", JSON.stringify(posts));
-            }
-
-            // contagem por hora do dia 17/12 (BRT), qualquer status
-            const dia17 = await supaGet(key, `posts?select=created_at&created_at=gte.2026-12-17T00:00:00&created_at=lt.2026-12-18T00:00:00&order=created_at.asc`);
-            if (Array.isArray(dia17)) {
-              console.log("TOTAL_17DEZ:", dia17.length);
-              if (dia17.length) {
-                console.log("PRIMEIRO_17DEZ:", dia17[0].created_at, "ULTIMO_17DEZ:", dia17[dia17.length-1].created_at);
-              }
-            } else {
-              console.log("DIA17_ERRO:", JSON.stringify(dia17));
-            }
-          })().catch(e => { console.log("ERRO_GERAL: " + e.message); process.exit(1); });
-
-          NODEEOF
+      - name: Nada a fazer no momento
+        run: echo "placeholder inerte — usado só sob demanda para diagnosticos pontuais"
