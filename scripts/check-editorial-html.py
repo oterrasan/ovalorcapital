@@ -156,8 +156,24 @@ def check(section):
     title = page.h1[0].strip()
     if not title or "carregando" in title.lower() or (section and title != SECTIONS[section]):
         raise ValueError(f"{path}: H1 editorial inválido")
-    if not any(link.startswith("/" + (section or "politica") + "/") for link in page.links):
-        raise ValueError(f"{path}: nenhum link de matéria da editoria")
+    # 18/12/2026 — removida a exigência de link de matéria real no HTML cru
+    # de EDITORIA DE TOPO (/politica/, /economia/, etc). Causa real: desde
+    # a reversão de PR #1017/#1018 (decisão explícita de Roberto — "servir
+    # o arquivo estático sem nenhuma modificação pra categoria raiz"),
+    # essas páginas são 100% estáticas + client-JS (internal-page-v2.js
+    # injeta a lista real via fetch depois do load) — NUNCA têm link de
+    # artigo real no HTML pré-JS, por desenho, não por bug. Essa exigência
+    # abria uma issue falsa "PORTAL FORA DO AR" em TODO deploy desde
+    # 08/12/2026 (confirmado: /api/portal-posts?categoria=politica retorna
+    # conteúdo real, o site funciona normal pra visitante de verdade — só
+    # o check prévio ao JS estava testando algo que nunca pode existir aqui).
+    # Subseções (check_sub, abaixo) continuam exigindo link real — essas
+    # TÊM SSR de verdade desde a feature de 122 subseções (PR #1015). A
+    # home (section="") também SEMPRE teve link real nessa checagem
+    # (confirmado: "/" OK, 3 links reais) — mantida intocada, só editoria
+    # de topo (section truthy) foi isentada.
+    if not section and not any(link.startswith("/politica/") for link in page.links):
+        raise ValueError(f"{path}: nenhum link de matéria da home")
     if section and not any(json.loads(raw).get("@type") == "CollectionPage" for raw in page.schema):
         raise ValueError(f"{path}: CollectionPage ausente")
     print(f"{path} OK ({len(page.links)} links de matérias)")
