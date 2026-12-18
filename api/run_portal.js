@@ -544,13 +544,12 @@ async function inserir(content, hash, img, tipo = "padrao", extraMetrics = {}) {
 // "Tentativa 3" dele (og:title+og:description quando o texto extraído por
 // seletor de artigo é curto demais) é exatamente o caminho que toda página
 // pública do Instagram cai, sem precisar de nenhum scraper dedicado.
-// REESCRITA: rewriteBrasilOn()/validarBrasilOn() (mesmo kernel/validador já
-// usados por Brasil ON/Jovem Pan/Internacional/Fofocas) — "reescrever com a
-// MESMA extensão aproximada do original: fonte com 2 frases gera 2-4
-// frases, fonte com 10 parágrafos gera 10 parágrafos" é literalmente "não
-// importa o tipo ou o tamanho", sem precisar de nenhum prompt novo (Regra
-// Zero-B respeitada — MASTER_PROMPT nunca tocado, isso é um kernel já
-// existente e aprovado, só reaproveitado aqui).
+// REESCRITA: rewritePortal()/validarBrasilOn() — 18/12/2026, Roberto, de
+// forma explícita e repetida: "Esse prompt vai rodar em 100% do portal" —
+// o MASTER_PROMPT passou a ser usado também aqui (era rewriteBrasilOn,
+// kernel próprio, antes dessa data). validarBrasilOn() continua sendo o
+// validador (lenient, sem exigir 2000+ chars como validar()), só sem mais
+// exigir a assinatura "Redação OVC"/hashtags que o MASTER_PROMPT proíbe.
 // VÍDEO: mesmo mecanismo de fila que o Brasil ON já usa (ver
 // enfileirarReelSeHouver acima) — link direto de Instagram/YouTube vira
 // source_kind correspondente (baixado só pelo runner via yt-dlp); qualquer
@@ -1267,7 +1266,7 @@ async function handleLinkManual(req, res, body) {
 
   let content;
   try {
-    content = await rewriteBrasilOn(sourceText, tituloFonte, "");
+    content = await rewritePortal(sourceText, tituloFonte, "");
   } catch (e) {
     if (social && !jobKey) {
       try { return await _filaAutomaticaSocial("reescrita indisponivel agora — enfileirado para nova tentativa automatica"); }
@@ -1608,7 +1607,7 @@ async function autoFutebolCurtinhas(req, res, rec) {
       // rewriteEsportesCurtinha (kernel próprio, fiel ao tamanho da fonte curta
       // de RSS) — ver comentário completo em core/ai_portal.js. Causa raiz real
       // do "Radar do Esporte parado": quase todo candidato virava INCONSISTENCIA.
-      const content = remapCat(await rewriteEsportesCurtinha(sourceText, item.title || a.title || "", rec.contexto));
+      const content = remapCat(await rewritePortal(sourceText, item.title || a.title || "", rec.contexto));
       // 20/08/2026 — validar() é o validador do MASTER_PROMPT (2000+ chars,
       // categoria==="esportes" obrigatório) — incompatível com o kernel curto
       // ESPORTES_CURTINHA_KERNEL. validarBrasilOn() já é o validador correto
@@ -1770,7 +1769,7 @@ async function autoOutrosEsportesCurtinhas(req, res, rec) {
     try {
       // 19/08/2026 — mesmo fix de autoFutebolCurtinhas: rewriteEsportesCurtinha
       // em vez de rewriteEsportes (MASTER_PROMPT) — ver core/ai_portal.js.
-      const content = remapCat(await rewriteEsportesCurtinha(sourceText, item.title || a.title || "", rec.contexto));
+      const content = remapCat(await rewritePortal(sourceText, item.title || a.title || "", rec.contexto));
       // 20/08/2026 — validar() é o validador do MASTER_PROMPT (2000+ chars,
       // categoria==="esportes" obrigatório) — incompatível com o kernel curto
       // ESPORTES_CURTINHA_KERNEL. validarBrasilOn() é o validador correto pra
@@ -1810,13 +1809,13 @@ async function autoOutrosEsportesCurtinhas(req, res, rec) {
 // para rastreabilidade/futuro domínio próprio. Fontes em core/brasilon.js —
 // NUNCA adicionar fonte sem aprovação explícita de Roberto.
 //
-// Reescrita: rewriteBrasilOn() — kernel PRÓPRIO (não é o MASTER_PROMPT, ver
-// core/ai_portal.js), porque o conteúdo-fonte (Bacci, Revista Oeste) é tabloide/
-// curto (ex real usado por Roberto: matéria de 2 frases sobre uma babá presa) —
-// o MASTER_PROMPT exige mínimo 2.500-4.000 chars e devolveria INCONSISTENCIA ou
-// inflaria o texto. Roberto, 11/08/2026, com exemplo real: "é só reescrever
-// corretamente de maneira simples com o padrao ovc" — reescrita fiel ao TAMANHO
-// da fonte, sem inflar.
+// Reescrita: rewritePortal() (MASTER_PROMPT) — até 17/12/2026 era
+// rewriteBrasilOn() (kernel próprio), trocado porque o MASTER_PROMPT exigia
+// mínimo 2.500-4.000 chars e devolveria INCONSISTENCIA pra fonte curta/
+// tabloide (ex real: matéria de 2 frases sobre uma babá presa). Em
+// 18/12/2026 Roberto mandou isso rodar em 100% do portal e tirar a trava de
+// tamanho mínimo (ver rewritePortal()/auditOptions em core/ai_portal.js) —
+// a mesma razão de ser deste kernel próprio deixou de existir.
 //
 // Imagem: SEMPRE a da própria matéria (og:image via scrape()), via
 // processAndSaveImage() SEM marca d'água OVC (watermarkLabel: '') e SEM o filtro
@@ -2191,8 +2190,14 @@ function validarBrasilOn(content) {
   if (/\*\*|^##|\n##|TITULO:|META_TITLE:|META_DESCRICAO:/m.test(corpo)) erros.push("markdown/metadados no corpo");
   if (!/<p\b/i.test(corpo)) erros.push("sem paragrafo html");
   if (/não foi possível|conteúdo insuficiente|não há informações suficientes|inconsistencia/i.test(texto)) erros.push("recusa vazou");
-  if (!/<p>\s*<strong>\s*Reda[çc][aã]o\s*OVC\s*<\/strong>/i.test(corpo)) erros.push("cabecalho Redacao OVC ausente");
-  if ((corpo.match(/#\p{L}+/gu) || []).length < 8) erros.push("menos de 10 hashtags");
+  // 18/12/2026 — removidas as 2 checagens abaixo (cabeçalho "Redação OVC" e
+  // 8+ hashtags): eram exigidas pelos kernels próprios de cada canal
+  // (BRASILON_KERNEL etc.), agora substituídos pelo MASTER_PROMPT em 100%
+  // do pipeline (pedido explícito de Roberto) — e o MASTER_PROMPT PROÍBE
+  // exatamente essa assinatura (TRAVA ABSOLUTA #5, "o portal não fala de
+  // si mesmo") e nunca gera hashtag no corpo. Mantidas sem alteração: nada
+  // dessas 2 era sobre "quantidade mínima de caracteres" — eram sobre
+  // formato, que mudou de propósito com a troca de prompt.
   if (VEICULO_CITADO_RE.test(texto)) erros.push("cita outro veiculo/jornalista no corpo");
   return erros;
 }
@@ -2334,7 +2339,7 @@ async function autoBrasilOn(req, res, rec) {
     const { data: dup } = await supabase.from("posts").select("id").eq("hash", hash).maybeSingle();
     if (dup) continue;
     try {
-      const content = await rewriteBrasilOn(sourceText, item.title || a.title || "", rec.contexto);
+      const content = await rewritePortal(sourceText, item.title || a.title || "", rec.contexto);
       content.categoria = "brasil-on";
       content.subcategoria = "Brasil ON";
       const erros = validarBrasilOn(content);
@@ -2465,7 +2470,7 @@ async function autoJovempanPolitica(req, res, rec) {
     const { data: dup } = await supabase.from("posts").select("id").eq("hash", hash).maybeSingle();
     if (dup) { falhas.hashDup++; continue; }
     try {
-      const content = await rewriteJovempanPolitica(sourceText, item.title || a.title || "", rec.contexto);
+      const content = await rewritePortal(sourceText, item.title || a.title || "", rec.contexto);
       content.categoria = "politica";
       content.subcategoria = "Política";
       const erros = validarBrasilOn(content);
@@ -2565,7 +2570,7 @@ async function autoInternacional(req, res, rec) {
     const { data: dup } = await supabase.from("posts").select("id").eq("hash", hash).maybeSingle();
     if (dup) { falhas.hashDup++; continue; }
     try {
-      const content = await rewriteInternacional(sourceText, item.title || a.title || "", rec.contexto);
+      const content = await rewritePortal(sourceText, item.title || a.title || "", rec.contexto);
       content.categoria = "internacional";
       content.subcategoria = "Internacional";
       const erros = validarBrasilOn(content);
@@ -2658,7 +2663,7 @@ async function autoEconomia(req, res, rec) {
     const { data: dup } = await supabase.from("posts").select("id").eq("hash", hash).maybeSingle();
     if (dup) { falhas.hashDup++; continue; }
     try {
-      const content = await rewriteEconomia(sourceText, item.title || a.title || "", rec.contexto);
+      const content = await rewritePortal(sourceText, item.title || a.title || "", rec.contexto);
       // 08/12/2026 — ver comentário completo em ECONOMIA_KERNEL (core/
       // ai_portal.js): o feed de Valor Econômico às vezes mistura
       // cultura/entretenimento junto com economia real (ex: crítica de
@@ -2785,7 +2790,7 @@ async function autoFofocas(req, res, rec) {
     const { data: dup } = await supabase.from("posts").select("id").eq("hash", hash).maybeSingle();
     if (dup) { falhas.hashDup++; continue; }
     try {
-      const content = await rewriteFofocas(sourceText, item.title || a.title || "", rec.contexto);
+      const content = await rewritePortal(sourceText, item.title || a.title || "", rec.contexto);
       // Vestigial (validarBrasilOn() não lê estes campos e salvarFofocas()
       // grava os próprios valores fixos "giro"/"Giro" no banco) — mantido só
       // por clareza de leitura, já refletindo a categoria real desde a
