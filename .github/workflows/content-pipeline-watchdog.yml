@@ -88,12 +88,17 @@ jobs:
           agora_brt = agora - timedelta(hours=3)
           minutos_desde_meia_noite_brt = agora_brt.hour * 60 + agora_brt.minute
 
-          # Pipeline pausa 00h-06h BRT (ver vercel.json, crons em horas UTC
-          # 0-2,9-23 = BRT 21-23,06-20). Só considera "parado" depois de
-          # 75min de folga além da retomada (06h15) — evita falso positivo
-          # logo ao reativar, quando o post mais recente ainda é legítimo
-          # da noite anterior.
-          dentro_horario_ativo = minutos_desde_meia_noite_brt >= (6 * 60 + 75)
+          # 18/12/2026 — pipeline roda 06h-17h BRT (ver vercel.json, PRs
+          # #917/#918 de 22/11/2026: "9-19" em horas UTC = 06h-17h BRT) —
+          # NÃO mais 06h-00h. Sem limite superior, este alerta disparava
+          # sozinho toda noite das 17h-00h BRT, mesmo com o pipeline
+          # pausado corretamente por ordem do próprio Roberto (achado
+          # real: issue #1078, minutos subindo 320→527→709 sem nenhum
+          # problema de verdade). Só considera "parado" dentro da janela
+          # real de geração, com 75min de folga no início (06h15) pra não
+          # alarmar logo ao reativar, quando o post mais recente ainda é
+          # legítimo do dia anterior.
+          dentro_horario_ativo = (6 * 60 + 75) <= minutos_desde_meia_noite_brt < (17 * 60)
           parado = dentro_horario_ativo and minutos_sem_post > 60
 
           print(f"titulo_ultimo_post={posts[0].get('titulo','?')}")
@@ -125,7 +130,7 @@ jobs:
 
             const corpo = [
               `**Detectado em:** ${hora} (Brasília)`,
-              `**Sem post novo há:** ${process.env.MINUTOS} minutos (dentro do horário normal de funcionamento, 06h–00h BRT)`,
+              `**Sem post novo há:** ${process.env.MINUTOS} minutos (dentro do horário normal de funcionamento, 06h–17h BRT)`,
               `**Último post real:** "${process.env.ULTIMO_TITULO}"`,
               '',
               '**Isso é o mesmo tipo de falha silenciosa já visto em 17/11/2026** (GEMINI_API_KEY morta travando o loop de rotação de chaves) — a API continua respondendo HTTP 200 normal em tudo, mas nenhum canal está produzindo conteúdo de verdade.',
