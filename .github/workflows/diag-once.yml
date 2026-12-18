@@ -5,5 +5,67 @@ jobs:
   diag:
     runs-on: ubuntu-latest
     steps:
-      - name: Nada a fazer no momento
-        run: echo "placeholder inerte — usado só sob demanda para diagnosticos pontuais"
+      - name: Diagnostico completo real de producao
+        env:
+          TOKEN: ${{ secrets.OVC_ADMIN_TOKEN }}
+        run: |
+          node << 'NODEEOF'
+          const BASE = "https://www.ovalorcapital.com.br/api/manage";
+          const TOKEN = process.env.TOKEN;
+
+          async function getAdminKey() {
+            const res = await fetch(`${BASE}?action=get_admin_key&token=${encodeURIComponent(TOKEN)}`);
+            const j = await res.json();
+            if (!j.ok) throw new Error("get_admin_key falhou: " + JSON.stringify(j));
+            return j.key;
+          }
+          async function supaGet(key, path) {
+            const res = await fetch(`https://yntwvfcxjardzafdqanj.supabase.co/rest/v1/${path}`, {
+              headers: { apikey: key, Authorization: `Bearer ${key}` }
+            });
+            return res.json();
+          }
+          async function testGemini(key, label) {
+            try {
+              const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-lite-latest:generateContent?key=${key}`, {
+                method: "POST", headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ contents: [{ parts: [{ text: "responda só a palavra: ok" }] }] })
+              });
+              const j = await res.json();
+              console.log(`GEMINI_${label}: HTTP ${res.status} -> ${JSON.stringify(j).slice(0,200)}`);
+            } catch (e) { console.log(`GEMINI_${label}: ERRO ${e.message}`); }
+          }
+
+          (async () => {
+            const key = await getAdminKey();
+            console.log("ADMIN_KEY_OK");
+
+            // 1) flags
+            const flags = await supaGet(key, `config?select=key,value&key=in.(SISTEMA_LIGADO,AUTOMATION,IG_AUTOMATION_ENABLED,REELS_AUTOMATION_ENABLED,BON_IG_ENABLED,IG_AUTOMATION_FEED_AUTO_APROVA)`);
+            console.log("FLAGS:", JSON.stringify(flags));
+
+            // 2) gemini keys real
+            const gkeys = await supaGet(key, `config?select=key,value&key=in.(GEMINI_API_KEY,GEMINI_API_KEY_2,GEMINI_API_KEY_3)`);
+            for (const row of gkeys) await testGemini(row.value, row.key);
+
+            // 3) posts mais recentes (qualquer canal)
+            const now = Date.now();
+            const recentes = await supaGet(key, `posts?select=titulo,categoria,publish_method,created_at,status&order=created_at.desc&limit=8`);
+            console.log("POSTS_RECENTES:", JSON.stringify(recentes));
+
+            // 4) homepage e /politica/ reais, agora
+            for (const path of ["/", "/politica/", "/economia/"]) {
+              try {
+                const r = await fetch(`https://www.ovalorcapital.com.br${path}`);
+                const html = await r.text();
+                const links = (html.match(/href="\/[a-z-]+\/[a-z0-9-]+-[a-f0-9]{8}\/"/g) || []).length;
+                console.log(`PAGINA ${path}: HTTP ${r.status}, ${html.length} bytes, ${links} links de matéria`);
+              } catch (e) { console.log(`PAGINA ${path}: ERRO ${e.message}`); }
+            }
+
+            // 5) ultimos erros reais do log
+            const logs = await supaGet(key, `logs?select=level,message,created_at&level=eq.error&order=created_at.desc&limit=10`);
+            console.log("ULTIMOS_ERROS:", JSON.stringify(logs));
+          })().catch(e => { console.log("ERRO_GERAL: " + e.message); process.exit(1); });
+
+          NODEEOF
