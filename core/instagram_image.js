@@ -913,6 +913,18 @@ async function buildCroppedPhoto(source, width, height, crop) {
   const { data: rotated, info } = await sharp(source).rotate().toBuffer({ resolveWithObject: true });
   let pipeline = sharp(rotated);
   let usouSujeito = false;
+  // 21/12/2026 — bug real confirmado (coluna da Aline/Lula): um crop manual
+  // que inclui o sujeito certo podia sair sem ele mesmo assim, porque o
+  // .resize(cover,"centre") logo abaixo faz um SEGUNDO corte automático
+  // sempre centralizado quando o aspect do recorte manual não bate com o
+  // aspect do quadro final (880x1158) — se o sujeito estava perto da borda
+  // do recorte manual (não no centro dele), esse 2º corte cega o esquece.
+  // Fix: só forçar "centre" quando o recorte manual já bate (quase) certo
+  // com o aspect do alvo — nesse caso não sobra nada pra cortar de novo, e
+  // "centre" é só formalidade. Quando sobra corte de verdade, usar
+  // sharp.strategy.attention (detecção de rosto/sujeito saliente) em vez de
+  // "centre" cego — mesma heurística já usada no caminho sem crop manual.
+  let cropAspectOk = true;
   if (temCrop) {
     const w = info.width || 1;
     const h = info.height || 1;
@@ -921,6 +933,9 @@ async function buildCroppedPhoto(source, width, height, crop) {
     const cw = Math.max(1, w - left - Math.round(w * (crop.r || 0)));
     const ch = Math.max(1, h - top - Math.round(h * (crop.b || 0)));
     pipeline = pipeline.extract({ left, top, width: cw, height: ch });
+    const aspectCrop = cw / ch;
+    const aspectAlvo = width / (height || 1);
+    cropAspectOk = Math.abs(aspectCrop - aspectAlvo) / aspectAlvo <= 0.08;
   } else {
     const box = await findSubjectBoxGemini(rotated, info.width || 0, info.height || 0);
     if (box) {
@@ -942,8 +957,9 @@ async function buildCroppedPhoto(source, width, height, crop) {
   // o resize, nunca antes (nitidez em cima de pixel já esticado, não do
   // original, senão reforça ruído da imagem pequena em vez da definição
   // real).
+  const posicaoFinal = (usouSujeito || (temCrop && cropAspectOk)) ? "centre" : sharp.strategy.attention;
   return pipeline
-    .resize(width, height, { fit: "cover", position: (temCrop || usouSujeito) ? "centre" : sharp.strategy.attention })
+    .resize(width, height, { fit: "cover", position: posicaoFinal })
     .sharpen({ sigma: 1.1, m1: 0.5, m2: 1.4 })
     .png()
     .toBuffer();
