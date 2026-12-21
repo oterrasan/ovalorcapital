@@ -1141,7 +1141,7 @@ async function handleIgPublish(req, res, body) {
       : await prepareInstagramImage({ sourceUrl: imageUrl, postId: post.id, supabase, title: post.titulo, tags: post.user_tags, colunista: await resolveColunistaFeedSignature(post) });
     const colunistaHandles = collaboratorForColunista(post);
     const subjectHandle = colunistaHandles.length ? null : collaboratorForSubject(post);
-    const ig = await publish(instagramImage.url, caption, accountId, { collaborators: colunistaHandles, collaborator: subjectHandle || collaboratorForFeedPost(post), colunistaCollab: Boolean(colunistaHandles.length), subjectCollab: Boolean(subjectHandle) });
+    const ig = await publish(instagramImage.url, caption, accountId, { collaborators: colunistaHandles, collaborator: subjectHandle || await collaboratorForFeedPost(post), colunistaCollab: Boolean(colunistaHandles.length), subjectCollab: Boolean(subjectHandle) });
     const firstCommentText = buildInstagramFirstComment(post);
     let firstComment = null;
     let firstCommentError = null;
@@ -1895,7 +1895,7 @@ async function _feedPublicarAgora(post, account, opts, templateAtual) {
     const instagramImage = imagemAprovada || await prepareInstagramImage({ sourceUrl: post.imagem, postId: post.id, supabase, title: post.titulo, tags: post.user_tags, crop: templateAtual?.crop || null, colunista: await resolveColunistaFeedSignature(post) });
     const colunistaHandles = collaboratorForColunista(post);
     const subjectHandle = colunistaHandles.length ? null : collaboratorForSubject(post);
-    const ig = await publish(instagramImage.url, caption, account.id, { collaborators: colunistaHandles, collaborator: subjectHandle || collaboratorForFeedPost(post), colunistaCollab: Boolean(colunistaHandles.length), subjectCollab: Boolean(subjectHandle) });
+    const ig = await publish(instagramImage.url, caption, account.id, { collaborators: colunistaHandles, collaborator: subjectHandle || await collaboratorForFeedPost(post), colunistaCollab: Boolean(colunistaHandles.length), subjectCollab: Boolean(subjectHandle) });
     const firstCommentText = buildInstagramFirstComment(post);
     let firstComment = null;
     let firstCommentError = null;
