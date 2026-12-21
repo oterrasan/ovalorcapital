@@ -241,13 +241,22 @@ const SECTION_LABELS = {
     seguranca: "Segurança Pública", investigativo: "Investigativo", denuncias: "Denúncias",
     defesa: "Defesa Civil", "brasil-real": "Brasil Real", variedades: "Variedades"
   },
+  // 21/12/2026 — lista estava com só 6 de 10 colunistas ativos
+  // (ALLOWED_COLUNISTAS_SLUGS em api/manage.js). Faltando: flavio-breghiroli,
+  // aline-penedo-garcia, simone-benvindo, juliana-simas — a página individual
+  // deles saía com título/descrição genéricos e, pior, canonical apontando
+  // pra /colunistas/ (a listagem geral), nunca pra própria URL deles.
   colunistas: {
     "roberto-terrasan": "Roberto Terrasan",
     "beta-ferreira": "Beta Ferreira",
     "adriana-ferreira": "Adriana Ferreira",
     "michele-froiz": "Michele Froiz",
     "prof-marcos-pizzolatto": "Prof. Marcos Pizzolatto",
-    "taisa-da-fonseca": "Taisa da Fonseca"
+    "taisa-da-fonseca": "Taisa da Fonseca",
+    "flavio-breghiroli": "Flávio Breghiroli",
+    "aline-penedo-garcia": "Aline Penedo Garcia",
+    "simone-benvindo": "Simone Benvindo",
+    "juliana-simas": "Juliana Simas"
   },
   // legado — mantidos para URLs antigas de artigos
   saude: { "saude-publica": "Saúde Pública", planos: "Planos de Saúde", sus: "SUS" },
@@ -290,11 +299,22 @@ function setBodyAttr(html, name, value) {
   return html.replace(/<body\b([^>]*)>/i, `<body$1 ${attr}>`);
 }
 
+// 21/12/2026 — causa raiz real do bug "nenhuma página de colunista filtra
+// pelos posts daquele colunista" (confirmado ao vivo com Playwright: /colunistas/
+// roberto-terrasan/ e /colunistas/flavio-breghiroli/ mostravam o MESMO feed
+// misturado de todos os colunistas). A regex abaixo exigia
+// src="/js/internal-page-v2.js" com a aspa de fechamento IMEDIATAMENTE depois
+// de ".js" — mas o template real tem "?v=8" antes da aspa
+// (src="/js/internal-page-v2.js?v=8"), então a regex NUNCA batia e
+// category-section-guard.js (o script que de fato filtra os posts por
+// colunista, lendo o path da URL) nunca era inserido na página — só existia
+// um COMENTÁRIO mencionando ele, nunca a tag <script> real. Fix: a regex
+// agora aceita (e ignora) qualquer query string opcional depois de ".js".
 function ensureInternalScript(html) {
   const guard = '<script src="/js/category-section-guard.js" defer></script>';
   if (!html.includes("/js/category-section-guard.js")) {
     if (html.includes("/js/internal-page-v2.js")) {
-      html = html.replace(/<script\s+src="\/js\/internal-page-v2\.js"[^>]*><\/script>/i, `${guard}\n$&`);
+      html = html.replace(/<script\s+src="\/js\/internal-page-v2\.js(?:\?[^"]*)?"[^>]*><\/script>/i, `${guard}\n$&`);
     } else {
       html = html.replace("</head>", `  ${guard}\n</head>`);
     }
