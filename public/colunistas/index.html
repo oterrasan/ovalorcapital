@@ -493,11 +493,27 @@
     }).join('');
   }
 
-  // Fetch — category-section-guard.js interceptor filters by subcategoria_slug when activeSlug is set
+  // 21/12/2026 — o comentário antigo ("category-section-guard.js intercepta
+  // e filtra") estava errado na prática: esse script é carregado com defer
+  // (só roda depois que o parsing do documento termina), enquanto ESTE
+  // script inline roda sem defer, no meio do parsing — ou seja, SEMPRE
+  // antes do guard conseguir sequer existir. O fetch abaixo sempre batia
+  // "sem filtro nenhum" antes do guard ter qualquer chance de interceptar.
+  // Fix real: filtrar aqui mesmo, direto, sem depender de ordem de script.
   fetch('/api/portal-posts?categoria=colunistas&limit=60')
     .then(function(r){return r.json();})
     .then(function(d){
       var posts=(d.posts||[]).filter(function(p){return !!(p.titulo);});
+      var activeSlugNorm=(activeSlug||'').toLowerCase();
+      if(activeSlugNorm){
+        var filtrados=posts.filter(function(p){
+          var alvo=(p.subcategoria_slug||'').toLowerCase();
+          if(alvo)return alvo===activeSlugNorm;
+          var nome=(p.subcategoria||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');
+          return nome===activeSlugNorm;
+        });
+        if(filtrados.length)posts=filtrados;
+      }
 
       var ultEl=document.getElementById('cat-ultimas-body');
       if(ultEl){
