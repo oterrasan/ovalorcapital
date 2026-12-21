@@ -53,18 +53,44 @@ export const POLICIA_KW = [
   "corpo encontrado", "mandado de prisão"
 ];
 
-export function collaboratorForFeedPost(post) {
-  // 01/10/2026 — Roberto ("reprogramar tudo", madrugada): "chega de colabs
-  // por enquanto, no feed... trave isso. o ovc irá postar sozinho as
-  // publicações de feed por enquanto. acredito que isso está afetando a
-  // capacidade de alcance, muitas colabs." Zero colaborador em post de
-  // feed do @ovalorcapital, nos 3 caminhos que chamam esta função (manual,
-  // fila prioritária e automação — _publicarPostFeedAutomatico). Lógica
-  // por assunto de 26/09/2026 preservada em comentário — é só remover o
-  // "return null" acima dela pra reativar, se ele pedir de volta.
-  return null;
-  /*
+// 21/12/2026 — Roberto: "QUERO QUE VOCE VOLTE A COLOCAR COLABS NOS POSTS DO
+// OVC. MAS EM ORDEM ALEATORIA: ADRIANA, BETA, MICHELE, BRASIL ON,
+// ADRIANA, BETA, MICHELE, BRASIL ON... NAO QUERO MAIS PUBLICACOES COM
+// VARIOS, APENAS COM 1. POR ENQUANTO EU FICO FORA. SÓ ENTRO EM COLABS QUE
+// FOREM REELS." Substitui a trava "return null" de 01/10/2026 (preservada
+// em comentário logo abaixo, caso ele peça de volta algum dia). Rotação
+// SEQUENCIAL fixa (não sorteio de verdade — ele escreveu a mesma sequência
+// de 4 nomes duas vezes seguidas, igual, o que descreve um ciclo
+// determinístico de 4, não um shuffle aleatório), persistida em
+// config.IG_FEED_COLLAB_NEXT_INDEX (padrão delete+insert já usado em todo
+// o projeto — config.key nunca teve constraint unique confirmada em
+// produção, nunca usar .upsert(...,{onConflict:"key"}) aqui). oterrasan
+// NÃO entra nesta lista de propósito — ele mesmo pediu pra ficar fora do
+// feed por enquanto; continua só nos Reels (REEL_COLLABORATORS acima,
+// intocado por esta mudança).
+const FEED_COLLAB_ROTATION = ["adriana.ferreirasp", "souabetaferreira", "amichelefroes", "obrasilon"];
+async function _nextFeedCollabRotation() {
+  const KEY = "IG_FEED_COLLAB_NEXT_INDEX";
+  let idx = 0;
+  try {
+    const { data } = await supabase.from("config").select("value").eq("key", KEY).limit(1);
+    const parsed = Number.parseInt(data?.[0]?.value, 10);
+    if (Number.isInteger(parsed) && parsed >= 0 && parsed < FEED_COLLAB_ROTATION.length) idx = parsed;
+  } catch (_) {}
+  const nome = FEED_COLLAB_ROTATION[idx];
+  const nextIdx = (idx + 1) % FEED_COLLAB_ROTATION.length;
+  try {
+    await supabase.from("config").delete().eq("key", KEY);
+    await supabase.from("config").insert({ key: KEY, value: String(nextIdx), updated_at: new Date().toISOString() });
+  } catch (_) {}
+  return nome;
+}
+export async function collaboratorForFeedPost(post) {
   if (!post) return null;
+  return await _nextFeedCollabRotation();
+  /* histórico — Roberto desligou em 01/10/2026 ("chega de colabs por
+  enquanto, no feed... isso está afetando a capacidade de alcance, muitas
+  colabs"), atribuição por assunto de 26/09/2026:
   let tags = [];
   if (Array.isArray(post.user_tags)) tags = post.user_tags;
   else { try { tags = JSON.parse(post.user_tags || "[]"); } catch (_) {} }
