@@ -2343,7 +2343,7 @@ async function handleFeedRemontar(req, res, body) {
   const postId = String(body?.post_id || "").trim();
   if (!postId) return res.status(400).json({ ok: false, error: "post_id_obrigatorio" });
 
-  const { data: post, error } = await supabase.from("posts").select("id,titulo,imagem,user_tags,metrics,ig_id,ig_account_id").eq("id", postId).single();
+  const { data: post, error } = await supabase.from("posts").select("id,titulo,imagem,user_tags,subcategoria_slug,metrics,ig_id,ig_account_id").eq("id", postId).single();
   if (error || !post) return res.status(404).json({ ok: false, error: "post_not_found" });
   const metrics = parseJsonMaybe(post.metrics, {});
   if (_jaPublicadoOuReservadoNoInstagram(post, metrics)) {
@@ -2378,7 +2378,7 @@ async function handleFeedSetAdjustments(req, res, body) {
   const postId = String(body?.post_id || "").trim();
   if (!postId) return res.status(400).json({ ok: false, error: "post_id_obrigatorio" });
 
-  const { data: post, error } = await supabase.from("posts").select("id,titulo,imagem,user_tags,metrics,ig_id,ig_account_id").eq("id", postId).single();
+  const { data: post, error } = await supabase.from("posts").select("id,titulo,imagem,user_tags,subcategoria_slug,metrics,ig_id,ig_account_id").eq("id", postId).single();
   if (error || !post) return res.status(404).json({ ok: false, error: "post_not_found" });
   const metrics = parseJsonMaybe(post.metrics, {});
   if (_jaPublicadoOuReservadoNoInstagram(post, metrics)) {
