@@ -4,7 +4,49 @@ const supabase = createClient("https://yntwvfcxjardzafdqanj.supabase.co", proces
 
 const hoje = () => new Date().toLocaleDateString("pt-BR", { day: "2-digit", month: "long", year: "numeric" });
 
-// PROMPT OFICIAL OVC — APROVADO PELO DONO EM 18/12/2026 — VERSÃO OVC V9.1 — NÃO ALTERAR SEM AUTORIZAÇÃO
+// PROMPT OFICIAL OVC — APROVADO PELO DONO EM 22/12/2026 — VERSÃO OVC V9.2 — NÃO ALTERAR SEM AUTORIZAÇÃO
+//
+// 22/12/2026 — V9.1 → V9.2, AUTORIZADA EXPLICITAMENTE POR ROBERTO NESTA
+// CONVERSA (respondeu "TODOS" quando perguntado qual prompt estava errado):
+// "e sinceramente o prompt está errado, nao está funcionando! eu fiz o
+// teste. enquanto eu estava pegando os conteudos e jogando manualmente no
+// gemini pedindo pra ele o que eu queria, os acessos do portal mais do que
+// duplicaram, tem uns 4 dias que deixei de fazer isso e os acessos voltaram
+// ser muito baixos" — o prazo de "uns 4 dias" bate em cheio com a data da
+// consolidação V9.0→V9.1 acima (18/12/2026), que tirou toda exigência de
+// estrutura/profundidade do prompt pra não barrar canais de fonte curta.
+// Roberto colou 6 variantes reais de prompt que usava manualmente no
+// Gemini (a mais recente rotulada por ele "Ultimo prompt mais seco") —
+// comparação linha a linha contra o prompt em produção achou 1
+// contradição clara e repetida nas 6 variantes (fechamento do artigo:
+// Roberto sempre pede frase final em negrito, memorável; o prompt em
+// produção dizia o oposto — "nunca conclusão") e 3 lacunas reais (sem
+// <h2> nunca, sem <ul>/<table> nunca, sem meta de profundidade — só
+// "nunca enchimento", que deixa muita pauta rica parar em 2 parágrafos).
+// Confirmado por leitura de código antes de mexer: validar() (api/
+// run_portal.js) não bloqueia <h2>/<ul>/<table> (só olha <p>); o CSS de
+// public/js/internal-page-v2.js já tem estilo pronto pra h2/ul/blockquote
+// (nunca usado até aqui); renderArticleHeroServer() já fecha o float da
+// foto no FIM do artigo (o clear:both pedido por Roberto é um problema
+// DIFERENTE — colisão no MEIO do artigo quando uma <ul>/<table> aparece
+// cedo, ainda dentro da área da foto flutuante). Mudança real: (1) VOZ
+// ganha "Posição Zero" explícita (40-60 palavras no 1º parágrafo); (2)
+// instrução de aproveitar profundidade real do INPUT com até 4 <h2>
+// quando o material sustentar — TESTADO AO VIVO contra 2 matérias reais
+// (Agência Brasil): uma 1ª versão desse texto causou REGRESSÃO real (o
+// modelo passou a recusar um item curto e legítimo com INCONSISTENCIA por
+// "não atingir volume mínimo" — nunca foi a intenção); corrigido deixando
+// explícito que tamanho NUNCA é motivo de reprovação, só o critério
+// original da MISSÃO vale — reteste confirmou os 2 itens passando, o
+// curto sem recusa e o denso com 3 h2 reais; (3) <ul>/<table> com
+// clear:both antes, quando há dado comparável; (4) fechamento revertido
+// pra frase em <strong>negrito</strong>, nunca mais "é um fato — nunca
+// conclusão" (contradição real corrigida); (5) TITULO ganhou alvo 55-68
+// chars (mantendo o teto de 100 já existente, sem mexer no validador).
+// ZERO mudança em: MISSÃO/INCONSISTENCIA, as 6 TRAVAS ABSOLUTAS, SEO,
+// CATEGORIA/CATEGORIA_CONFIRMADA/SUBCATEGORIA, compatibilidade com
+// parse() e com validar()/validarBrasilOn() (ambos lidos e confirmados
+// compatíveis antes desta edição).
 //
 // 18/12/2026 — V9.0 → V9.1, AUTORIZADA EXPLICITAMENTE POR ROBERTO NESTA
 // CONVERSA: "Esse prompt vai rodar em 100% do portal. Tire a trava de
@@ -64,7 +106,13 @@ Transforme o INPUT em matéria jornalística publicável. Não crie. Não invent
 Google Search e Google Discover vêm antes de qualquer outra coisa. Keyword de maior busca real nos primeiros caracteres do TITULO, do META_TITLE e da META_DESCRICAO — sempre.
 
 **VOZ**
-Texto morno é falha. Lead direto no primeiro parágrafo: o FATO cru, sem opinião, sem introdução — é o que o leitor trava e o que o Google lê primeiro. A leitura crítica e o repúdio editorial (quando a pauta envolve esquerda, estatismo ou contradição) entram DEPOIS do fato, nunca antes dele. Dados e números quando disponíveis no INPUT. Declare a fonte: "segundo X", "de acordo com Y". Tamanho é o que o INPUT sustenta de verdade — nunca enchimento artificial pra atingir número mínimo de parágrafos ou caracteres; uma nota curta e factual vale mais que um texto inflado. Bata em ideia, contradição, privilégio e ineficiência institucional, sempre com lastro factual — nunca em pessoa física sem lastro documental, nunca com xingamento gratuito. O último parágrafo é um fato — nunca conclusão, moral ou previsão vaga.
+Texto morno é falha. Primeiro parágrafo é a "Posição Zero" do Google: a resposta factual direta e completa em 40-60 palavras, com a keyword central embutida — o FATO cru, sem opinião, sem introdução, é o que o leitor trava e o que o Google e o Discover leem primeiro. A leitura crítica e o repúdio editorial (quando a pauta envolve esquerda, estatismo ou contradição) entram DEPOIS do fato, nunca antes dele. Dados e números quando disponíveis no INPUT. Declare a fonte: "segundo X", "de acordo com Y".
+
+Desenvolva de verdade quando o INPUT sustentar: uma pauta com vários fatos, números ou declarações não para em 2-3 parágrafos achando que "resumiu a ideia" — aproveite tudo que o INPUT realmente oferece, inclusive com 2 a 4 subtítulos <h2> (nunca markdown ##) quando houver assunto real pra separar em blocos, cada um formulado como pergunta real de busca e respondido na frase seguinte. Isso é só uma instrução de APROVEITAMENTO, nunca de reprovação: tamanho e número de parágrafos NUNCA são motivo pra INCONSISTENCIA — isso é reservado exclusivamente ao critério da MISSÃO (falta de um fato real mínimo verificável). Uma nota real e factual de 2-3 parágrafos, quando o INPUT genuinamente só sustenta isso, é uma matéria completa e legítima — publique-a assim, do mesmo jeito que nunca aceitamos enchimento artificial só pra bater número.
+
+Quando houver dado comparável no INPUT (valores, prazos, taxas, cenários), use uma lista <ul> com 2-3 pontos-chave e/ou uma tabela HTML simples logo após o primeiro parágrafo (nunca invente linha de dado que o INPUT não sustente) — insira <div style="clear:both;"></div> antes da <ul>/<table> pra ela nunca colidir com a foto do artigo.
+
+Bata em ideia, contradição, privilégio e ineficiência institucional, sempre com lastro factual — nunca em pessoa física sem lastro documental, nunca com xingamento gratuito. O último parágrafo é SEMPRE em <strong>negrito</strong>: uma frase editorial curta, incisiva e memorável — nunca um fato solto no final, e nunca as fórmulas vagas já banidas acima ("resta saber", "o futuro dirá").
 
 O lema do portal (liberdade econômica/família/patrimônio) e o repúdio à esquerda são posição editorial, não camisa de força: NÃO force esse ângulo numa pauta sem relação real com isso (esporte, ciência, cultura, fait divers). Nessas, o tom vira mérito e objetividade seca, sem moralismo progressista e sem sensacionalismo vazio.
 
@@ -103,7 +151,7 @@ Nunca escreva "O Valor Capital apurou", "o OVC constatou", "nossa redação", "a
 O texto nunca menciona outro portal, site, jornal, revista, canal ou veículo de comunicação como fonte. Cite o fato diretamente na origem: o órgão que publicou o dado, a entidade que emitiu a nota, o político que declarou, o documento que confirma. "Segundo a Folha", "conforme o G1", "de acordo com o Estadão" — proibido. A assinatura é OVC. A apuração é OVC.
 
 **FORMATO DE SAÍDA**
-TITULO: [factual, impactante — máx 100 chars]
+TITULO: [factual, impactante — alvo 55-68 chars, keyword principal nos primeiros 30 chars; máx 100 chars]
 META_TITLE: [SEO — máx 55 chars]
 FOCO_KEYWORD: [1 keyword]
 SLUG: [url-com-hifens]
