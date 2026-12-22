@@ -1,3 +1,273 @@
+## 13-22/12/2026 — RESUMO DOS ÚLTIMOS 10 DIAS (todos os projetos: OVC + Brasil ON)
+
+> Escrito a pedido explícito de Roberto ("atualilze tudo o que foi feito em
+> tudo e em todos os projetos que trabalhamos nos ultimos 10 dias, coloque
+> tudo no MD. Nao deixe nada de fora — vamos entrar em uma nova fase agora
+> e preciso restartar tudo"). Reconstruído a partir do `git log` real dos
+> últimos 10 dias (24 commits no total, lidos um a um — não é memória de
+> sessão, é histórico real do repositório). **Só 1 desses 24 commits tocou
+> `brasilon/`** (o último, de collab — ver item 9 abaixo); todo o resto é
+> 100% OVC. Documentado aqui por tema, não só por ordem cronológica, pra
+> ficar fácil de achar depois.
+
+### 1) MASTER_PROMPT — 3 mudanças reais em sequência (V8.1 → V9.0 → V9.1 → V9.2)
+
+- **14/12 (PR #1063, V8.1→V9.0)** — troca a trava de isenção política por
+  posição editorial explícita de repúdio à esquerda (Lula, Dilma, Janja,
+  Janones, PT, pauta progressista), autorizada diretamente por Roberto.
+  Mantidas intactas as travas de alucinação, lista de "cheiro de IA",
+  "portal não fala de si", "nunca citar concorrente" e o formato de
+  campos de saída. Adiciona prioridade explícita de SEO/Google Search no
+  topo do prompt e blindagem jurídica simplificada ("suposto/suposta"
+  pra crime sem condenação).
+- **18/12 (PR #1082, V9.0→V9.1)** — Roberto, de forma explícita e
+  repetida: *"Esse prompt vai rodar em 100% do portal. Tire a trava de
+  quantidade mínima de caracteres, pois isso irá barrar."* Duas mudanças:
+  (a) `MISSÃO` não exige mais 2.500 chars de texto puro pra reprovar —
+  só exige um fato real mínimo verificável; (b) **todos os canais**
+  (`autoBrasilOn`, `autoJovempanPolitica`, `autoInternacional`,
+  `autoEconomia`, `autoFofocas`, `autoFutebolCurtinhas`,
+  `autoOutrosEsportesCurtinhas`, `handleLinkManual`) passaram a chamar
+  `rewritePortal()` (MASTER_PROMPT) em vez dos kernels próprios de cada
+  um — "100% do portal", cumprido literalmente. Kernels antigos ficam
+  sem caller, não deletados (reverter é só trocar o nome de volta).
+  `validarBrasilOn()` perdeu a exigência de assinatura "Redação OVC" e
+  8+ hashtags no corpo (o próprio MASTER_PROMPT já proíbe isso).
+- **22/12 (PR #1092, V9.1→V9.2)** — Roberto reclamou que o tráfego caiu
+  desde que parou de reescrever manualmente com o Gemini ("os acessos do
+  portal mais do que duplicaram... tem uns 4 dias que deixei de fazer
+  isso e os acessos voltaram a ser muito baixos") e colou **6 prompts
+  manuais completos** que ele mesmo usava. Comparados os 6 contra o
+  MASTER_PROMPT real e aplicadas as mudanças compatíveis com o
+  validador: 1º parágrafo vira "Posição Zero" (resposta factual direta
+  em 40-60 palavras, keyword central embutida, fato cru antes de
+  qualquer opinião); desenvolvimento de verdade quando o INPUT sustentar
+  (2-4 `<h2>` reais como pergunta de busca + resposta, `<ul>`/`<table>`
+  quando há dado comparável) — **nunca motivo de reprovação por tamanho**
+  (isso ficou reforçado várias vezes no texto, depois de um teste real
+  ter mostrado o oposto, ver nota abaixo); último parágrafo sempre em
+  `<strong>negrito</strong>`, frase editorial curta e memorável (inverte
+  a regra antiga de "nunca terminar em conclusão"). `TITULO` apertado
+  pra 55-68 chars de alvo (continua aceitando até 100).
+  **Regressão real pega durante o teste, corrigida antes do commit**:
+  uma 1ª versão do texto de profundidade, com números explícitos
+  ("~2000 chars mínimo... meta 2500-3500"), fez o Gemini reprovar um
+  item curto mas legítimo com `INCONSISTENCIA`. Reescrito pra deixar
+  claro, repetidas vezes, que tamanho/nº de parágrafos nunca é motivo de
+  reprovação — só a falta de um fato real mínimo é. Retestado com sucesso
+  depois (2 artigos reais, Agência Brasil).
+
+### 2) Instagram — Feed: template visual (imagem/manchete) — evolução completa
+
+- **14/12 (PR #1065)** — a manchete do Feed saía com um "halo" escuro
+  atrás do texto, quase ilegível sobre foto clara. Virou caixa branca
+  sólida com cantos arredondados, texto preto negrito + 1 palavra em
+  vermelho, com o badge de categoria colorido no topo (esse badge já
+  existia, só não tinha sido mostrado junto antes). `HEADLINE_VERSION`
+  v13→v14.
+- **14/12 (PR #1067)** — retrato de colunista aparece de verdade no
+  Feed (badge "COLUNISTA", foto circular com anel dourado, nome+cargo)
+  e nos Reels (mesmo vermelho `#FF1A1A` do Feed, confirmado contra 2
+  Reels de referência reais).
+- **15/12 (PR #1071)** — Roberto reportou foto da ministra Carmen Lúcia
+  cortada quase inteira pra fora no Feed. Causa real: a heurística de
+  recorte automático (`sharp.strategy.attention`) não entende rosto —
+  valoriza contraste de objetos (cadeira, livros) mais que pele/cabelo,
+  e piorou desde que a foto passou a ocupar 95% do quadro (09/12). Fix:
+  perguntar pro Gemini Vision onde está o rosto antes de cortar, caindo
+  de volta pra heurística cega só se o Gemini falhar.
+- **21/12 (PR #1087)** — bug real na coluna da Aline Penedo Garcia: o
+  crop MANUAL já incluía o Lula certinho, mas o 2º corte automático
+  (que ajusta pro aspect final) sempre recortava centralizado, cortando
+  o sujeito fora de novo quando ele não estava bem no meio do recorte
+  manual. Fix: só centraliza quando o aspect do recorte manual já bate
+  (±8%) com o alvo; sobrando corte de verdade, usa a mesma heurística
+  de rosto do caminho automático.
+- **21/12 (PR #1088)** — ajustar/remontar manualmente a imagem de uma
+  matéria de colunista pelo admin sempre perdia o selo "COLUNISTA" +
+  foto + nome (o `select()` desses 2 handlers nunca trazia
+  `subcategoria_slug`) — funcionava certo só no fluxo automático do
+  cron. Corrigido nos 2 handlers.
+- **22/12 (PR #1089)** — causa raiz real e definitiva do recorte de
+  rosto errado, confirmada contra a API real do Gemini com a foto da
+  Dilma Rousseff (saiu publicada com o rosto quase todo cortado): o
+  modelo **nunca** recalcula coordenada pra um sistema de pixel pedido
+  em texto — ele sempre raciocina na escala nativa 0-1000, e quando o
+  prompt pedia "pixel real", devolvia os mesmos números 0-1000 só
+  re-rotulados. Fix: pedir sempre `box_2d` normalizado 0-1000 (formato
+  nativo documentado do Gemini) e converter pra pixel nós mesmos.
+  Testado com 2 fotos reais já publicadas, as duas corrigidas.
+
+### 3) Instagram — Reels: segurança e collab
+
+- **15/12 (PR #1069)** — 2 fixes reais + 1 decisão de política (revertida
+  7 dias depois, ver item 9): (a) o recorte de segurança contra marca
+  d'água de terceiro, no Reel vertical automático, **nunca era aplicado**
+  desde que o modelo "Canva" (#1007) virou sempre truthy pra OVC — corrigido
+  pra sempre aplicar no caso vertical; (b) Roberto: *"REMOVA TODO TIPO DE
+  COLABS DO OVC. ELE DEVE ENVIAR COLABS APENAS nos seguintes casos:
+  colunista (só ele) e Reel (só @oterrasan). E sem aceite automático. Eu
+  aceito quando quiser."* — `REEL_COLLABORATORS` reduzido de 4 pra só
+  `oterrasan`; `collaboratorForColunista` reduzido de até 3 nomes pra só
+  o próprio colunista; `acceptCollabsForMedia()` e
+  `shouldAutoAcceptCollab()` travadas pra nunca mais aceitar/curtir
+  sozinhas, de ninguém.
+- **21/12 (PR #1086)** — Roberto trouxe colab de volta pro **feed** (não
+  Reel), mas sempre 1 só, em rotação sequencial fixa: Adriana → Beta →
+  Michele → Brasil On → repete. `@oterrasan` fica de fora do feed por
+  enquanto (continua só nos Reels). Índice persistido em
+  `config.IG_FEED_COLLAB_NEXT_INDEX` (delete+insert seguro).
+- **22/12 (commit de hoje, sem PR número ainda listado acima porque é o
+  mais recente)** — Roberto: *"as colabs devem voltar a aceitarem e
+  curtirem automaticamente"*, com uma condição nova e mais forte que a
+  de 12/11: *"O meu perfil pessoal, o Oterrasan, não tem aceite
+  automático. Ele não recebe e não aceita nada automático. São apenas
+  os demais que fazem isso."* Restaurado `acceptCollabsForMedia()` e
+  `shouldAutoAcceptCollab()` (retry de accept 0/5s/15s/30s + like
+  2s/5s/10s, a mesma lógica real que já rodou em produção entre 17/09 e
+  15/12), com `@oterrasan` excluído de forma incondicional, **sem**
+  nenhuma exceção de tag (nem feed_coluna, nem Reel — mais restritivo
+  que a antiga `REEL_ONLY_AUTO_ACCEPT`, removida de vez). **Mesmo ajuste
+  replicado em `brasilon/core/instagram.js`** (único toque em Brasil ON
+  nos últimos 10 dias) — lá, `@amichelefroes` continua excluída também
+  (já era antes, sem conta real conectada). `config.IG_COLLAB_AUTO_ACCEPT_POLICY.recipients`
+  (a rede de segurança por polling) atualizada de `[]` pra
+  `["souabetaferreira","adriana.ferreirasp","amichelefroes","obrasilon"]`
+  — sem isso o polling nunca processaria ninguém mesmo com a função
+  restaurada. **Testado com a lógica real contra a política real do
+  banco**: `oterrasan` sempre `false`, os 4 demais sempre `true`.
+
+### 4) Colunistas — 2 novos + 2 bugs graves de exibição corrigidos + motor de colunas automáticas
+
+- **14/12 (PR #1060)** — Simone Benvindo (@simonebenvindo) e Juliana
+  Simas (@soujulianasimas) adicionadas como colunistas (detalhe completo
+  na seção logo abaixo desta, já existente no arquivo).
+- **21/12 (PRs #1084 + #1085) — 2 causas raiz reais, achadas com
+  Playwright ao vivo contra produção**, depois de Roberto reportar
+  "layout dos colunistas diferente do feed normal, e aparentemente não
+  foram inseridos":
+  1. Nenhuma página individual de colunista (`/colunistas/{slug}/`)
+     filtrava os posts daquele colunista — todas mostravam o mesmo feed
+     misturado. Causa: o script que faz esse filtro
+     (`category-section-guard.js`) nunca era sequer injetado na página
+     — a função que injeta a tag `<script>` tinha uma regex que não
+     aceitava a query string `?v=8` que o template real já tinha.
+  2. Depois de corrigir a regex, o conteúdo AINDA saía igual em todas —
+     2ª causa raiz: o script de filtro tem `defer` (só roda depois do
+     parsing), mas o script inline que já faz o fetch e monta a página
+     NÃO tem `defer` — roda antes, já renderiza tudo errado, e o filtro
+     nunca tem chance de interceptar nada. Fix real: filtrar direto no
+     próprio script inline, sem depender de corrida entre 2 scripts.
+  3. Bug menor, mesmo PR: 4 dos 10 colunistas ativos (Flávio Breghiroli,
+     Aline Penedo Garcia, Simone Benvindo, Juliana Simas) faltavam no
+     menu lateral de `/colunistas/` e no SEO (`SECTION_LABELS.colunistas`)
+     — saíam com canonical/título genérico em vez da própria página.
+- **22/12 (PR #1090)** — Roberto: *"quero que voce construa um motor de
+  alimentacao que gere colunas automaticamente e diariamente para cada
+  um dos seguintes colunistas: michele / adriana / beta / ovc"* (Roberto
+  Terrasan fica de fora, ele escreve a própria coluna). Nova
+  `autoColunaDiaria()`: busca o artigo real mais recente do próprio OVC
+  na área de cobertura de cada persona, reescreve com o mesmo motor já
+  aprovado do Editor de Colunas manual (`rewriteColuna()`, kernel
+  próprio, MASTER_PROMPT intocado), salva sempre como **pendente**
+  (nunca publica sozinho), nunca repete fonte nem gera 2x no mesmo dia
+  pra mesma persona. Cron diário às 09h30 BRT.
+  **22/12 (PR #1091, fix no mesmo dia)** — o validador dessa feature só
+  rejeitava coluna abaixo de 400 chars, bem abaixo do alvo real do
+  prompt (1800-2500). Testado ao vivo 2x: 1ª vez uma resposta de 175
+  chars foi corretamente rejeitada; subido o piso pra 1800 chars +
+  adicionado 1 retry quando a 1ª tentativa sai curta — 2ª vez, com
+  retry, saiu uma coluna real de 4320 chars.
+
+### 5) Fix de "autor" geral + flag de aprovação automática do Feed (achado e ligado hoje)
+
+- **22/12 (PR #1093)** — a pedido de Roberto, toda matéria comum (não
+  coluna) passou a sortear um autor pra exibir (byline + JSON-LD +
+  legenda do Instagram), em vez de sempre "Redação OVC" fixo: 50%
+  Redação OVC / 30% Roberto Terrasan / 30% Adriana Ferreira — testado
+  com simulação de 200 mil sorteios, bateu 50.1/30.1/19.8%.
+- **16/12 (PR #1074)** — Roberto, confirmando o template visual do Feed:
+  *"AGORA O LAYOUT ETÁ CORRETO ENTAO LIBERA!!!! NAO DA PRA EU FICAR
+  APROVANDO UM A UM."* Criado o toggle `IG_AUTOMATION_FEED_AUTO_APROVA`
+  (admin → Automação Instagram → card Feed → "🔓 Publicar sem aprovar"),
+  **default off** — nada muda sem ligar na mão.
+- **🔴 22/12, mesmo dia, descoberto na marra** — a chave nunca tinha
+  sido ligada de verdade (confirmado consultando o banco: ausente).
+  Isso fez o Feed só **preparar** candidatos ("pronto pra aprovação")
+  sem publicar nenhum sozinho sempre que não havia nada já aprovado
+  manualmente acumulado — e o estoque de itens já aprovados tinha
+  esgotado na noite de 21/12. Resultado real: 19/12 e 20/12 tiveram
+  **zero** publicação automática, 22/12 também (até a correção), 18/12
+  e 21/12 publicaram só porque alguém tinha aprovado um lote manual
+  antes. **Ligado agora** (`IG_AUTOMATION_FEED_AUTO_APROVA=on`,
+  confirmado antes/depois no banco) — **testado em produção real**:
+  publicação sozinha nos 2 ciclos seguintes (17h45 e 18h00 UTC,
+  `ig:18042209780908989` e `ig:18167936551501234`), sem precisar de
+  nenhum clique manual.
+
+### 6) Infraestrutura, limpeza e watchdogs falsos
+
+- **16/12 (PR #1076)** — limpeza de lixo morto, cada item confirmado
+  órfão antes de remover (zero efeito funcional): 11 workflows do
+  GitHub Actions já inertes há meses, 6 páginas de esporte órfãs
+  (substituídas pelas reais de `/basquete/`, `/nfl/` etc.), 4 imagens
+  de banner órfãs, 1 script de diagnóstico esquecido, 11 documentos
+  soltos na raiz pré-CLAUDE.md (alguns contradizendo o estado real
+  atual).
+- **18/12 (PR #1079)** — o watchdog de 24h (GitHub Actions + espelho no
+  Dashboard do admin) continuava assumindo o pipeline ativo 06h-00h BRT
+  — mas o cron real de geração está em 06h-17h BRT desde 22/11 (pedido
+  explícito de Roberto). Sem o limite superior, o alarme vermelho
+  "GERAÇÃO DE CONTEÚDO PARADA" disparava sozinho todo dia das 17h à
+  meia-noite, mesmo com tudo funcionando normal — confirmado com a
+  issue real #1078 subindo de minuto em minuto sem nenhum problema de
+  verdade. Corrigido nos 2 lugares.
+- **18/12 (PR #1081)** — 3 páginas de categoria de topo (`/financas/`,
+  `/internacional/`, `/brasil-on/`) mostravam, pra qualquer visitante
+  real, o H1/badge/"Leitura rápida" de OUTRA categoria (resíduo de
+  clonagem de template) — a `<title>` da aba já estava certa, só o
+  conteúdo visível estava errado. Corrigido também um checker de CI que
+  abria ~20 issues falsas de "PORTAL FORA DO AR" desde 08/12, porque
+  exigia um tipo de link que essas páginas (estáticas de propósito,
+  desde a reversão de PR #1017/#1018) nunca têm por desenho.
+
+### ⚠️ Nota de transparência sobre esta mesma conversa
+
+Logo depois de restaurar a collab (item 3, 4º bullet), Roberto reportou
+"nenhuma publicação foi pro ar hoje" — a investigação real (item 5,
+🔴 acima) mostrou que a causa foi a aprovação manual nunca ligada de
+verdade, não o fix de collab (código completamente separado). Já
+corrigido e testado em produção, com prova real, no mesmo dia.
+
+### 🔧 Estado real confirmado hoje (22/12/2026, fim de sessão)
+
+| Item | Valor |
+|---|---|
+| `SISTEMA_LIGADO` / `AUTOMATION` | on / on |
+| `IG_PUBLICACAO_AUTOMATICA_LIBERADA` | on |
+| `IG_AUTOMATION_FEED_AUTO_APROVA` | **on** (ligado hoje, testado publicando sozinho) |
+| `REELS_AUTOMATION_ENABLED` / `REELS_CAPTURA_ENABLED` | off / off |
+| `IG_COLLAB_AUTO_ACCEPT_ENABLED` | on |
+| Chaves Gemini (`GEMINI_API_KEY`/`_2`/`_3`) | vivas, HTTP 200 (confirmado nesta janela) |
+| `api/` | 10 arquivos (Regra Zero-A intacta em todos os 24 commits) |
+
+### 🔧 Pendências reais, nenhuma resolvida ainda
+
+1. **Simone Benvindo e Juliana Simas** (item 4) — código/listas já
+   atualizados, mas as **contas de login** (tabela `colunistas`, via
+   `action=create_colunista`) nunca foram de fato criadas em produção —
+   ficou pendente de aprovação explícita de Roberto antes de rodar
+   contra produção.
+2. **`REELS_AUTOMATION_ENABLED`/`REELS_CAPTURA_ENABLED` continuam off**
+   desde o pedido de Roberto de pausar Reels até ele ter calma pra
+   revisar com atenção (sessão anterior a estes 10 dias) — ninguém
+   pediu pra religar ainda.
+3. Demais pendências de sessões mais antigas (tokens sem
+   `instagram_manage_engagement`, Insights real do Instagram no admin,
+   etc.) seguem registradas mais abaixo neste arquivo, inalteradas.
+
+---
+
 ## 14/12/2026 — DUAS NOVAS COLUNISTAS: SIMONE BENVINDO E JULIANA SIMAS
 
 **Status:** contas criadas e testadas de ponta a ponta em produção. Visíveis em `/colunistas/` e no admin.
