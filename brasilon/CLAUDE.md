@@ -538,3 +538,38 @@ arquivo estático em `public/`).
 verificação deve permanecer no repo indefinidamente (é assim que o Google
 mantém a verificação válida; removê-lo poderia invalidar a propriedade no
 Search Console).
+
+---
+
+## 9. COLLAB AUTOMÁTICA — AJUSTE DE 22/12/2026 (sincronizado com o ajuste do OVC)
+
+> Único toque em `brasilon/` nos 10 dias anteriores a este (13-22/12/2026
+> — ver o resumo completo desse período no CLAUDE.md da raiz). Todo o
+> resto do trabalho dessa janela foi 100% OVC.
+
+Roberto, direto no chat, pedindo pro OVC: *"as colabs devem voltar a
+aceitarem e curtirem automaticamente"*, seguido de uma condição mais
+restrita do que já existia antes: *"O meu perfil pessoal, o Oterrasan,
+não tem aceite automático. Ele não recebe e não aceita nada automático.
+São apenas os demais que fazem isso."*
+
+Como `brasilon/core/instagram.js` é uma cópia adaptada de
+`core/instagram.js` (zero import cruzado, por desenho), o mesmo ajuste
+foi replicado aqui:
+
+- `NEVER_AUTO_ACCEPT` passou de `Set(["amichelefroes"])` pra
+  `Set(["oterrasan", "amichelefroes"])` — `@oterrasan` bloqueado de forma
+  incondicional, sem exceção nenhuma.
+- `REEL_ONLY_AUTO_ACCEPT = Set(["oterrasan"])` **removida de vez** — essa
+  constante dava uma brecha pra `@oterrasan` auto-aceitar/curtir sozinho
+  quando o convite era de um Reel. Como a instrução de Roberto hoje é
+  "não recebe e não aceita nada automático" sem ressalva de tipo de
+  mídia, essa brecha não faz mais sentido — removida também aqui, não só
+  no OVC.
+- `@amichelefroes` continua excluída (já era antes, sem mudança de
+  política — ela não tem conta real conectada em `ig_accounts`, então
+  nem precisaria de exclusão hardcoded, mas foi mantida por clareza).
+
+Verificado: `node --check brasilon/core/instagram.js` — sintaxe OK.
+Deploy (`deploy-brasilon.yml`) confirmado com sucesso no mesmo commit do
+fix do OVC (PR único cobrindo os 2 lados).
