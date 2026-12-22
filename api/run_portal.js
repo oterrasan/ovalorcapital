@@ -434,7 +434,7 @@ async function salvarEsportesRadar(content, hash, img, sportLabel) {
     user_tags: JSON.stringify(["esportes"]), subcategoria: sportLabel || SUBCAT.esportes,
     subcategoria_slug: subSlug, collaborators: "[]",
     tipo_conteudo: "padrao",
-    metrics: { foco_keyword: content.foco_keyword || "", meta_title: metaTitle },
+    metrics: { foco_keyword: content.foco_keyword || "", meta_title: metaTitle, autor_slug: sortearAutorGeral() },
     priority: 0, retry_count: 0, max_retries: 3
   }).select("id").single();
   if (error) return null;
@@ -508,6 +508,41 @@ async function pingIndexingForPost(id, titulo, categoria) {
   await pingGoogleIndexing(url);
 }
 
+// 22/12/2026 — Roberto: "tem que ter assinatura em todas, divida
+// percentualmente, entre adriana, eu e a redacao ovc, e claro, os
+// colunistas cada um assina a sua...". Colunistas (rewriteColuna()/
+// wrapColunaConteudoAuto()) já assinam com o próprio nome DENTRO do
+// corpo — intocado, fora do escopo disto aqui.
+//
+// Pra matéria COMUM (não-coluna), achado real lendo api/article.js e
+// public/js/internal-page-v2.js ANTES de mexer: toda página de artigo já
+// mostra uma linha de autor fixa ("Redação OVC · {data}") tanto na
+// metaLine quanto no JSON-LD — só que hardcoded, nunca variava. A
+// assinatura certa é VARIAR ESSA LINHA JÁ EXISTENTE, nunca injetar um
+// parágrafo novo dentro de content.corpo: (1) TRAVA #5 do MASTER_PROMPT
+// proíbe autorreferência no corpo gerado; (2) a extração de legenda do
+// Instagram (extractCaptionBodyAndHashtags, api/manage.js) já tem um
+// guard pra ignorar um 1º bloco "Redação OVC" no corpo — ou seja, esse
+// padrão já existiu um dia dentro do corpo e foi varrido de lá de
+// propósito; reintroduzir geraria duplicação visível (metaLine + corpo +
+// assinatura fixa do Instagram, todos dizendo a mesma coisa de 3 jeitos
+// diferentes). Fix real: sorteia por peso QUEM assina, grava só o slug em
+// metrics.autor_slug — api/article.js e internal-page-v2.js leem esse
+// campo pra trocar "Redação OVC" pelo nome sorteado na metaLine/JSON-LD;
+// buildInstagramCaption() (api/manage.js) faz o mesmo na assinatura do
+// Instagram. Pesos default — ajustar se Roberto pedir outro split:
+const ASSINATURA_GERAL_PESOS = [
+  { slug: "redacao-ovc", peso: 50 },
+  { slug: "roberto-terrasan", peso: 30 },
+  { slug: "adriana-ferreira", peso: 20 }
+];
+function sortearAutorGeral() {
+  const total = ASSINATURA_GERAL_PESOS.reduce((s, o) => s + o.peso, 0);
+  let r = Math.random() * total;
+  for (const o of ASSINATURA_GERAL_PESOS) { if (r < o.peso) return o.slug; r -= o.peso; }
+  return "redacao-ovc";
+}
+
 async function inserir(content, hash, img, tipo = "padrao", extraMetrics = {}) {
   const metaDesc = (content.meta_descricao || "").replace(/\*\*/g, "").trim();
   const cat = CATS.has(content.categoria) ? content.categoria : "economia";
@@ -516,7 +551,7 @@ async function inserir(content, hash, img, tipo = "padrao", extraMetrics = {}) {
     titulo: stripTitle(content.titulo), conteudo: content.corpo, comentario_fixado: metaDesc, imagem: img, hash,
     status: "pendente", approved: false, publish_method: "portal", published_at: null,
     user_tags: JSON.stringify([cat]), subcategoria: sub, subcategoria_slug: slugify(sub), collaborators: "[]",
-    metrics: { foco_keyword: content.foco_keyword || "", seo_slug: content.slug || "", meta_descricao: metaDesc, meta_title: stripTitle(content.meta_title || content.titulo), tipo_conteudo: tipo, ...extraMetrics },
+    metrics: { foco_keyword: content.foco_keyword || "", seo_slug: content.slug || "", meta_descricao: metaDesc, meta_title: stripTitle(content.meta_title || content.titulo), tipo_conteudo: tipo, autor_slug: sortearAutorGeral(), ...extraMetrics },
     priority: tipo === "manual" ? 1 : 0, retry_count: 0, max_retries: 3
   }).select().single();
   if (error) throw error;
@@ -1328,7 +1363,7 @@ async function handleLinkManual(req, res, body) {
     user_tags: JSON.stringify([content.categoria]), subcategoria: content.subcategoria,
     subcategoria_slug: slugify(content.subcategoria), collaborators: "[]",
     tipo_conteudo: "padrao",
-    metrics: { foco_keyword: content.foco_keyword || "", meta_title: metaTitle, fonte_link_manual: link, ...(jobVideoOnly ? { video_only: true } : {}) },
+    metrics: { foco_keyword: content.foco_keyword || "", meta_title: metaTitle, fonte_link_manual: link, autor_slug: sortearAutorGeral(), ...(jobVideoOnly ? { video_only: true } : {}) },
     priority: 1, retry_count: 0, max_retries: 3
   }).select("id").single();
   if (error) {
@@ -2142,7 +2177,7 @@ async function salvarBrasilOn(content, hash, img, fonte) {
     user_tags: JSON.stringify(["brasil-on"]), subcategoria: classif.label,
     subcategoria_slug: classif.slug, collaborators: "[]",
     tipo_conteudo: "padrao",
-    metrics: { foco_keyword: content.foco_keyword || "", meta_title: metaTitle, fonte_brasilon: fonte || "" },
+    metrics: { foco_keyword: content.foco_keyword || "", meta_title: metaTitle, fonte_brasilon: fonte || "", autor_slug: sortearAutorGeral() },
     priority: 0, retry_count: 0, max_retries: 3
   }).select("id").single();
   if (error) return null;
@@ -2407,7 +2442,7 @@ async function salvarJovempanPolitica(content, hash, img, fonte) {
     user_tags: JSON.stringify(["politica"]), subcategoria: classif.label,
     subcategoria_slug: classif.slug, collaborators: "[]",
     tipo_conteudo: "padrao",
-    metrics: { foco_keyword: content.foco_keyword || "", meta_title: metaTitle, fonte_brasilon: fonte || "" },
+    metrics: { foco_keyword: content.foco_keyword || "", meta_title: metaTitle, fonte_brasilon: fonte || "", autor_slug: sortearAutorGeral() },
     priority: 0, retry_count: 0, max_retries: 3
   }).select("id").single();
   if (error) return null;
@@ -2518,7 +2553,7 @@ async function salvarInternacional(content, hash, img, fonte) {
     user_tags: JSON.stringify(["internacional"]), subcategoria: classif.label,
     subcategoria_slug: classif.slug, collaborators: "[]",
     tipo_conteudo: "padrao",
-    metrics: { foco_keyword: content.foco_keyword || "", meta_title: stripTitle(content.meta_title || content.titulo), fonte_brasilon: fonte || "" },
+    metrics: { foco_keyword: content.foco_keyword || "", meta_title: stripTitle(content.meta_title || content.titulo), fonte_brasilon: fonte || "", autor_slug: sortearAutorGeral() },
     priority: 0, retry_count: 0, max_retries: 3
   }).select("id").single();
   if (error) return null;
@@ -2618,7 +2653,7 @@ async function salvarEconomia(content, hash, img, fonte, categoria) {
     user_tags: JSON.stringify([cat]), subcategoria: classif.label,
     subcategoria_slug: classif.slug, collaborators: "[]",
     tipo_conteudo: "padrao",
-    metrics: { foco_keyword: content.foco_keyword || "", meta_title: stripTitle(content.meta_title || content.titulo), fonte_brasilon: fonte || "" },
+    metrics: { foco_keyword: content.foco_keyword || "", meta_title: stripTitle(content.meta_title || content.titulo), fonte_brasilon: fonte || "", autor_slug: sortearAutorGeral() },
     priority: 0, retry_count: 0, max_retries: 3
   }).select("id").single();
   if (error) return null;
@@ -2736,7 +2771,7 @@ async function salvarFofocas(content, hash, img, fonte) {
     user_tags: JSON.stringify(["giro"]), subcategoria: "Giro",
     subcategoria_slug: "geral", collaborators: "[]",
     tipo_conteudo: "padrao",
-    metrics: { foco_keyword: content.foco_keyword || "", meta_title: metaTitle, fonte_brasilon: fonte || "" },
+    metrics: { foco_keyword: content.foco_keyword || "", meta_title: metaTitle, fonte_brasilon: fonte || "", autor_slug: sortearAutorGeral() },
     priority: 0, retry_count: 0, max_retries: 3
   }).select("id").single();
   if (error) return null;

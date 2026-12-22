@@ -412,6 +412,11 @@
             m('name','twitter:description', desc); m('name','twitter:image', p.imagem || '');
           })();
 
+          // 22/12/2026 — sorteado em api/run_portal.js (sortearAutorGeral()),
+          // resolvido em api/article.js (AUTOR_GERAL_NOME) e já embutido em
+          // window.__OVC_ARTICLE__.autor pelo SSR — aqui só reaproveita, sem
+          // refazer o mapa slug->nome no cliente.
+          var autorNome = p.autor || 'Redação OVC';
           (function(){
             var ld = document.createElement('script');
             ld.type = 'application/ld+json';
@@ -420,7 +425,9 @@
               'headline': tituloLimpo,
               'image': p.imagem ? [p.imagem] : [],
               'datePublished': p.data, 'dateModified': p.data,
-              'author':[{'@type':'Organization','name':'Redação OVC'}],
+              'author': autorNome === 'Redação OVC'
+                ? [{'@type':'Organization','name':'Redação OVC'}]
+                : [{'@type':'Person','name':autorNome}],
               'publisher':{'@type':'Organization','name':'O Valor Capital','url':'https://ovalorcapital.com.br'},
               'url':'https://ovalorcapital.com.br'+buildUrl(p),
               'description':(p.subtitulo||p.resumo||'').slice(0,160),
@@ -454,7 +461,7 @@
               +'<div style="display:flex;align-items:center;gap:10px;margin-bottom:16px;flex-wrap:wrap;">'
                 +'<span style="display:inline-block;background:'+c+';color:#fff;font-size:11px;font-weight:700;padding:4px 12px;border-radius:4px;text-transform:uppercase;letter-spacing:.08em;">'+lbl(p.categoria)+'</span>'
                 +(p.subcategoria ? '<span style="font-size:11px;color:#64748b;font-weight:600;">'+esc(p.subcategoria)+'</span>' : '')
-                +'<span style="font-size:13px;color:#64748b;">Redação OVC &middot; '+dataLonga(p.data)+'</span>'
+                +'<span style="font-size:13px;color:#64748b;">'+esc(autorNome)+' &middot; '+dataLonga(p.data)+'</span>'
                 +'<span style="font-size:11px;color:#94a3b8;background:#f1f5f9;padding:3px 9px;border-radius:20px;">&#9201; '+estimarLeitura(p.corpo || '')+'</span>'
               +'</div>'
               +'<h1 style="font-size:30px;font-weight:900;line-height:1.18;margin:0 0 16px;color:var(--text-main,#0f172a);letter-spacing:-.02em;">'+esc(tituloLimpo)+'</h1>'
