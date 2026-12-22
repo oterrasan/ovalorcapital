@@ -34,18 +34,14 @@ const USERNAME = "obrasilon";
 // preservar aqui (diferente do OVC, que mantém collaboratorForColunista
 // intocada em core/instagram.js, raiz).
 const DEFAULT_COLLABORATORS = ["souabetaferreira", "adriana.ferreirasp", "amichelefroes"];
-// 12/11/2026 (1ª rodada, ERRADA — corrigida no mesmo dia) — tirei o
-// oterrasan desta lista achando que devia auto-aceitar SEMPRE (feed e
-// reel). Roberto corrigiu com força: feed do Brasil ON (e do OVC) NUNCA
-// pode auto-aceitar pro perfil pessoal dele, só Reel. Michele é a única
-// exceção incondicional (sempre manual, feed e reel).
-const NEVER_AUTO_ACCEPT = new Set(["amichelefroes"]);
-// 12/11/2026 (correção, mesmo dia) — mesmo ajuste feito em core/instagram.js
-// (raiz, OVC), duplicado aqui de propósito. Roberto: "a bosta do meu
-// perfil pessoal não deve aceitar colabs automaticamente do Brasil ON e
-// nem do OVC, só quando for vídeo". oterrasan auto-aceita+curte SÓ em
-// Reel — em feed o convite fica pra aceite manual no app.
-const REEL_ONLY_AUTO_ACCEPT = new Set(["oterrasan"]);
+// 22/12/2026 — Roberto: "O meu perfil pessoal, o Oterrasan, não tem aceite
+// automático. Ele não recebe e não aceita nada automático. São apenas os
+// demais que fazem isso." Mais restritivo que o acordo de 12/11/2026 (que
+// deixava ele auto-aceitar SÓ em Reel, via REEL_ONLY_AUTO_ACCEPT abaixo,
+// agora removido de vez) — @oterrasan fica excluído aqui também,
+// incondicional, feed ou Reel, mesmo ajuste feito em core/instagram.js
+// (raiz, OVC), duplicado aqui de propósito.
+const NEVER_AUTO_ACCEPT = new Set(["oterrasan", "amichelefroes"]);
 
 async function writeLog(level, message) {
   try { await supabase.from("logs").insert({ level, message }); } catch (_) {}
@@ -306,18 +302,13 @@ async function acceptCollabsForMedia(mediaId, invitedUsernames, tag) {
   const likeAttempts = [2000, 5000, 10000];
   const jobs = (invitedUsernames || []).map(async (raw) => {
     const username = String(raw || "").replace(/^@/, "").toLowerCase();
-    // 12/11/2026 — bloqueio da Michele incondicional agora (sem o "só fora
-    // de reels" de antes) — ela continua TAGGED (DEFAULT_COLLABORATORS
-    // acima), mas nunca aceita/curte sozinha, em feed nem em reel.
+    // 22/12/2026 — bloqueio incondicional, sem exceção de tag (nem reel,
+    // nem feed_subject) — @oterrasan e @amichelefroes continuam TAGGED
+    // (DEFAULT_COLLABORATORS acima), mas nunca aceitam/curtem sozinhos,
+    // feed ou Reel. Substitui a exceção REEL_ONLY_AUTO_ACCEPT de
+    // 12/11/2026 (removida de vez — ver histórico no git).
     if (NEVER_AUTO_ACCEPT.has(username)) {
       return { username, skipped: true, reason: "nunca_aceita_automatico" };
-    }
-    // 12/11/2026 — oterrasan só auto-aceita em Reel. Em post de FEED do
-    // Brasil ON o convite fica pra aceite manual no app.
-    // 18/11/2026 — exceto quando a categoria é política/polícia
-    // (tag==="feed_subject", mesma regra do OVC — ver publish() acima).
-    if (tag !== "reel" && tag !== "feed_subject" && REEL_ONLY_AUTO_ACCEPT.has(username)) {
-      return { username, skipped: true, reason: "feed_aceite_manual" };
     }
     try {
       const { data: acc } = await supabase

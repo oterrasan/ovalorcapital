@@ -193,12 +193,17 @@ export function collaboratorForColunista(post) {
 }
 
 const DEFAULT_ACCOUNT_USERNAME = "ovalorcapital";
-// 15/12/2026 — Roberto: "E sem aceite automático. Eu aceito quando quiser."
-// Substitui todo o histórico de exceções por perfil/tipo (NEVER_AUTO_ACCEPT,
-// REEL_ONLY_AUTO_ACCEPT, reelAutoAcceptException, convite-pro-próprio-
-// @ovalorcapital) — nenhuma sobrevive. acceptCollabsForMedia (mais abaixo)
-// nunca mais chama accept/like sozinha, pra nenhum perfil, feed ou reel —
-// só registra que o convite foi enviado. Aceite sempre manual, no app.
+// 22/12/2026 — Roberto: "O meu perfil pessoal, o Oterrasan, não tem aceite
+// automático. Ele não recebe e não aceita nada automático. São apenas os
+// demais que fazem isso." Bloqueio incondicional, sem brecha nenhuma (nem
+// feed_coluna, nem reel) — substitui a trava geral de 15/12/2026 (ver
+// histórico de acceptCollabsForMedia logo abaixo) e também a antiga exceção
+// REEL_ONLY_AUTO_ACCEPT (12/11/2026, que deixava ele auto-aceitar só em
+// Reel) — removida de vez, não existe mais nenhum caso em que @oterrasan
+// aceita/curte sozinho. @amichelefroes não precisa de exclusão própria
+// aqui: sem conta real em ig_accounts (sem ig_user_id/token, confirmado em
+// produção), o lookup abaixo já pula ela sozinho.
+const NEVER_AUTO_ACCEPT = new Set(["oterrasan"]);
 
 async function writeLog(level, message) {
   try { await supabase.from("logs").insert({ level, message }); } catch (_) {}
@@ -638,22 +643,70 @@ export async function acceptCollaborationInvite(mediaId, accountId) {
   return data;
 }
 
-// 15/12/2026 — Roberto: "REMOVA TODO TIPO DE COLABS DO OVC [...] E sem
-// aceite automático. Eu aceito quando quiser." Substitui por completo o
-// aceite instantâneo de 17/09/2026 (e todas as exceções por perfil/tipo
-// acumuladas desde então — ver histórico no git). Esta function não aceita
-// nem curte mais nada sozinha, pra nenhum perfil, feed ou reel: só confirma
-// que o convite foi enviado (a Meta já notifica quem foi convidado) e
-// registra isso no log, pra auditoria. O aceite de verdade é sempre manual,
-// direto no app do Instagram — nunca mais por aqui.
+// 22/12/2026 — restaurado por pedido explícito de Roberto ("as colabs devem
+// voltar a aceitarem e curtirem automaticamente"), com @oterrasan sempre
+// excluído (ver NEVER_AUTO_ACCEPT acima) — substitui a trava geral de
+// 15/12/2026 ("REMOVA TODO TIPO DE COLABS... sem aceite automático"), que
+// fica preservada aqui só como histórico:
+//   async function acceptCollabsForMedia(mediaId, invitedUsernames, tag) {
+//     const usernames = (invitedUsernames || [])
+//       .map(raw => String(raw || "").replace(/^@/, "").toLowerCase())
+//       .filter(Boolean);
+//     ... writeLog(...); return usernames.map(u => ({username:u, accepted:false, liked:false, pending_manual:true}));
+//   }
+// Retry de accept (0/5s/15s/30s) e de like (2s/5s/10s, só depois de aceitar
+// — a Meta rejeita like imediato após accept, erro code=100/subcode=33,
+// confirmado contra produção em 24/09/2026) herdados do mecanismo que já
+// rodou de verdade entre 17/09 e 15/12/2026.
 async function acceptCollabsForMedia(mediaId, invitedUsernames, tag) {
-  const usernames = (invitedUsernames || [])
-    .map(raw => String(raw || "").replace(/^@/, "").toLowerCase())
-    .filter(Boolean);
-  if (usernames.length) {
-    await writeLog("info", `[ig-collab] convite(s) enviado(s), aceite manual no app: ${usernames.map(u => "@" + u).join(", ")} — media=${mediaId} (${tag})`);
-  }
-  return usernames.map(username => ({ username, accepted: false, liked: false, pending_manual: true }));
+  const attempts = [0, 5000, 15000, 30000];
+  const likeAttempts = [2000, 5000, 10000];
+  const jobs = (invitedUsernames || []).map(async (raw) => {
+    const username = String(raw || "").replace(/^@/, "").toLowerCase();
+    // 28/09/2026 — convite pro próprio @ovalorcapital (post/Reel publicado
+    // por outra conta, ex.: @oterrasan): sempre aceita sozinho e curte, no
+    // feed e nos Reels.
+    const conviteParaOvc = username === DEFAULT_ACCOUNT_USERNAME;
+    if (!conviteParaOvc && NEVER_AUTO_ACCEPT.has(username)) {
+      return { username, skipped: true, reason: "perfil_com_aceite_manual" };
+    }
+    try {
+      const { data: acc } = await supabase
+        .from("ig_accounts")
+        .select("id")
+        .eq("username", username)
+        .eq("active", true)
+        .not("token", "is", null)
+        .limit(1)
+        .maybeSingle();
+      if (!acc?.id) return { username, skipped: true, reason: "conta_nao_encontrada_ou_sem_token" };
+
+      let accepted = false, lastError = null;
+      for (const delay of attempts) {
+        if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+        try { await acceptCollaborationInvite(mediaId, acc.id); accepted = true; break; }
+        catch (e) { lastError = e?.message || String(e); }
+      }
+
+      let liked = false, likeError = null;
+      if (accepted) {
+        for (const delay of likeAttempts) {
+          await new Promise(resolve => setTimeout(resolve, delay));
+          try { await likeMedia(mediaId, acc.id); liked = true; break; }
+          catch (e) { likeError = e?.message || String(e); }
+        }
+      }
+
+      await writeLog(
+        accepted && (liked || !likeError) ? "info" : "error",
+        `[ig-collab-instant] @${username} media=${mediaId} (${tag}) accepted=${accepted}${liked ? " liked" : ""}${accepted ? "" : ` erro=${lastError}`}${accepted && !liked && likeError ? ` like_erro=${likeError}` : ""}`
+      );
+      return { username, accepted, liked, error: accepted ? null : lastError, like_error: likeError };
+    } catch (e) {
+      return { username, ok: false, error: e?.message || String(e) };
+    }
+  });
+  return Promise.all(jobs);
 }
 
 export { getAccount };
