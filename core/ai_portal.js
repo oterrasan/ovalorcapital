@@ -1291,7 +1291,7 @@ function buildColunaKernel(nome, tag, bio) {
 
 MISSÃO: escreva uma coluna de OPINIÃO em primeira pessoa sobre o tema abaixo, usando as referências e o contexto fornecidos como base factual — mas com análise e ponto de vista PRÓPRIOS, não uma matéria de notícia. Nunca invente fato, dado, declaração ou número que não esteja nas referências/contexto fornecidos — a opinião é livre, os fatos não.
 
-ESTILO: primeira pessoa, tom autoral, coerente com a voz descrita acima. Mínimo 5 parágrafos, aproximadamente 1500-2500 caracteres de texto puro.
+ESTILO: primeira pessoa, tom autoral, coerente com a voz descrita acima. OBRIGATÓRIO, sem exceção: mínimo 5 parágrafos reais e substanciais, no mínimo 1800 caracteres de texto puro (sem contar tags HTML) — nunca entregue um texto curto, superficial ou de 1-2 parágrafos achando que "resume a ideia". Isto é uma COLUNA, não um resumo nem uma legenda de rede social: desenvolva o raciocínio, traga contexto, construa o argumento até o fim.
 
 REGRAS INVIOLÁVEIS (mesmo padrão jurídico do OVC):
 - Nunca afirme crime sem menção a condenação/investigação já constante nas referências.
@@ -1319,7 +1319,13 @@ export async function rewriteColuna(nome, tag, bio, tema, referencias = '', cont
   corpo = limparImagensEspurias(markdownToHtml(corpo));
   const titulo = mTitulo[1].replace(/\*\*/g, "").trim();
   const textoLimpo = corpo.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
-  if (!titulo || !corpo || textoLimpo.length < 400) throw new Error("Coluna: conteúdo gerado insuficiente");
+  // 22/12/2026 — Roberto: "coluna é coluna, nao da pra ter conteudo e chamar
+  // de coluna com 500 caracteres!" O gate antigo (400 chars) deixava passar
+  // qualquer coisa bem abaixo do que o próprio prompt pede (1500-2500) —
+  // corrigido pra um piso real de coluna (1800, com uma margem pequena sob
+  // o mínimo pedido no kernel acima), em vez de aceitar qualquer rascunho
+  // curto como se fosse coluna de verdade.
+  if (!titulo || !corpo || textoLimpo.length < 1800) throw new Error("Coluna: conteúdo gerado curto demais pra ser uma coluna de verdade (" + textoLimpo.length + " chars, mínimo 1800)");
   return { titulo, corpo: normalizarParagrafos(corpo) };
 }
 

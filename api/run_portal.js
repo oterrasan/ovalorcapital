@@ -2925,7 +2925,25 @@ async function autoColunaDiaria(req, res) {
 
       const tema = plain(fonte.titulo || "");
       const contexto = plain(fonte.conteudo || "").slice(0, 3000);
-      const { titulo, corpo } = await rewriteColuna(persona.nome, persona.tag, persona.bio, tema, "", contexto);
+      // 22/12/2026 — Roberto: "coluna é coluna, nao da pra ter conteudo e
+      // chamar de coluna com 500 caracteres!" O piso real agora é
+      // enforced dentro do próprio rewriteColuna() (core/ai_portal.js,
+      // rejeita abaixo de 1800 chars de texto puro) — mas a IA às vezes
+      // entrega texto curto numa chamada e substancial na próxima (testado
+      // ao vivo: mesma fonte/persona, 1ª chamada gerou 175 chars, rejeitada
+      // de propósito). Em vez de perder o dia inteiro dessa persona por
+      // causa de 1 chamada ruim, tenta de novo 1x antes de desistir.
+      let titulo, corpo, erroColuna;
+      for (let tentativa = 0; tentativa < 2; tentativa++) {
+        try {
+          ({ titulo, corpo } = await rewriteColuna(persona.nome, persona.tag, persona.bio, tema, "", contexto));
+          erroColuna = null;
+          break;
+        } catch (e) {
+          erroColuna = e;
+        }
+      }
+      if (erroColuna) throw erroColuna;
       const hash = crypto.createHash("md5").update(slug + "_" + fonte.id + "_" + Date.now()).digest("hex");
       const post = {
         titulo: stripTitle(titulo), conteudo: wrapColunaConteudoAuto(corpo, slug),
