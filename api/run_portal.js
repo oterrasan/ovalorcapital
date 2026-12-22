@@ -4,7 +4,7 @@ import { getNews, getNewsByCategoria, buscarFeedsEspecificos, FONTES_APROVADAS_U
 import { scrape } from "../core/scraper.js";
 import { findImage } from "../core/image_finder.js";
 import { processAndSaveImage } from "../core/image_processor.js";
-import { rewritePortal, rewriteEsportes, rewriteEsportesCurtinha, auditarArtigo, rewriteBrasilOn, rewriteJovempanPolitica, rewriteInternacional, rewriteEconomia, rewriteFofocas } from "../core/ai_portal.js";
+import { rewritePortal, rewriteEsportes, rewriteEsportesCurtinha, auditarArtigo, rewriteBrasilOn, rewriteJovempanPolitica, rewriteInternacional, rewriteEconomia, rewriteFofocas, rewriteColuna } from "../core/ai_portal.js";
 import { downloadAndUploadVideo } from "../core/storage.js";
 import { buscarCandidatosBrasilOn, pareceAnuncioDePrograma, descobrirPaginaVideoBacci } from "../core/brasilon.js";
 import { ehInstagram, ehYoutube, ehGlobo, precisaDoRunner, descobrirVideoGenerico, descobrirVideoGlobo } from "../core/linkCapture.js";
@@ -2822,6 +2822,131 @@ async function autoFofocas(req, res, rec) {
   return res.status(200).json({ status: "ok", generated, tipo: "fofocas", candidates: items.length, falhas });
 }
 
+// ══════════════════════════════════════════════════════════════════════
+// MOTOR DE COLUNAS DIÁRIAS — 22/12/2026, Roberto, ordem explícita: "quero
+// que voce construa um motor de alimentacao que gere colunas
+// automaticamente e diariamente para cada um dos seguintes colunistas:
+// michele / adriana / beta / ovc". Roberto Terrasan fica de fora de
+// propósito — ele escreve a própria coluna manualmente.
+//
+// Cada coluna é SEMPRE lastreada num artigo real já publicado pelo
+// próprio OVC, na área de cobertura típica daquela persona (nunca inventa
+// tema do zero — mesma garantia "nunca chutar fato" de todo o resto do
+// pipeline) e reaproveita o MESMO motor de IA já existente e aprovado do
+// "Editor de Colunas" manual (rewriteColuna(), core/ai_portal.js — kernel
+// próprio, MASTER_PROMPT intocado, Regra Zero-B).
+//
+// Salva SEMPRE como pendente (status:"pendente", approved:false) — mesmo
+// padrão de handleGerarColuna (api/manage.js) — nunca publica sozinho;
+// Roberto revisa/aprova cada uma no admin, igual já faz hoje com toda
+// coluna gerada por IA.
+//
+// `publish_method:"colunista"` fica FORA do teto diário geral do OVC
+// (cotaOvcDisponivel) de propósito — esse teto é sobre volume de
+// matéria/notícia (14/11/2026), nunca cobriu coluna de opinião, e
+// handleGerarColuna (o caminho manual já existente) já roda assim há
+// meses sem problema. Volume aqui é sempre baixo (no máx. 1 coluna/dia
+// por persona, 4 personas = 4/dia).
+//
+// Cabeçalho/rodapé de coluna é formato INVIOLÁVEL (Roberto, 02/12/2026,
+// ver COLUNISTA_LABEL/wrapColunaConteudo em api/manage.js) — duplicado
+// aqui sem import cruzado (mesmo padrão já usado no projeto inteiro pra
+// nunca importar um api/*.js de dentro do outro).
+const COLUNA_AUTO_PERSONAS = {
+  "michele-froiz":    { nome: "Michele Froiz",    tag: "Colunista Comportamento", bio: "Leve, sutil, fala a língua da galera sem perder substância.", categorias: ["familia", "giro"] },
+  "adriana-ferreira": { nome: "Adriana Ferreira",  tag: "Colunista Investigativa", bio: "Intelectual, elegante, investigativa. Conservadora de alto nível.", categorias: ["politica", "brasil-on"] },
+  "beta-ferreira":    { nome: "Beta Ferreira",     tag: "Colunista Internacional", bio: "Intelectual, elegante, provocativa. Nível dos maiores jornais globais.", categorias: ["internacional"] },
+  "coluna-ovc":       { nome: "Coluna OVC",        tag: "Voz Institucional",       bio: "Padrão editorial OVC estilo coluna. Conservador, analítico, factual.", categorias: ["politica", "economia", "brasil-on"] }
+};
+const COLUNA_AUTO_NOME_COMPLETO = {
+  "michele-froiz":    "Michele Froiz",
+  "adriana-ferreira": "Adriana Ferreira",
+  "beta-ferreira":    "Beta Ferreira",
+  "coluna-ovc":       "Redação OVC"
+};
+// "coluna-ovc" sem handle próprio de propósito — mesmo comportamento real
+// de wrapColunaConteudo()/COLUNISTA_INSTAGRAM_HANDLE em api/manage.js
+// (fallback pro handle genérico @ovalorcapital).
+const COLUNA_AUTO_INSTAGRAM_HANDLE = {
+  "michele-froiz":    "amichelefroes",
+  "adriana-ferreira": "adriana.ferreirasp",
+  "beta-ferreira":    "souabetaferreira"
+};
+function wrapColunaConteudoAuto(conteudo, slug) {
+  const nome = COLUNA_AUTO_NOME_COMPLETO[slug] || "Redação OVC";
+  const dataExtenso = new Date().toLocaleDateString("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "long", year: "numeric" });
+  const handle = COLUNA_AUTO_INSTAGRAM_HANDLE[slug];
+  const linhaHandle = `<p>@${handle || "ovalorcapital"}</p>`;
+  const cabecalho = `<p><strong>COLUNA ${nome}</strong></p>${linhaHandle}<p>${dataExtenso}</p>`;
+  const rodape = `<p><em>A opinião dos colunistas não reflete necessariamente a opinião do portal O Valor Capital e do Grupo Terrasan.</em></p>`;
+  // rewriteColuna() já devolve HTML real (markdownToHtml + normalizarParagrafos
+  // dentro de core/ai_portal.js) — nunca precisa do wrap de texto puro que
+  // normalizarParagrafosTextoPuro() faz pra submissão manual (texto cru,
+  // sem <p>) em handleAdminColunistaPost.
+  return cabecalho + conteudo + rodape;
+}
+// Busca o artigo real mais recente do próprio OVC numa das categorias da
+// persona, pra servir de lastro factual da coluna — nunca repete a MESMA
+// fonte usada pelas últimas colunas dessa persona (se não houver nada
+// novo, cai na mais recente mesmo assim; nunca trava o motor por isso).
+async function buscarFonteColunaAuto(categorias, excluirIds) {
+  let q = supabase.from("posts").select("id,titulo,conteudo")
+    .eq("status", "publicado")
+    .order("published_at", { ascending: false })
+    .limit(10);
+  q = categorias.length === 1
+    ? q.like("user_tags", `%"${categorias[0]}"%`)
+    : q.or(categorias.map(c => `user_tags.like.%"${c}"%`).join(","));
+  const { data } = await q;
+  const lista = data || [];
+  return lista.find(p => !excluirIds.has(p.id)) || lista[0] || null;
+}
+async function autoColunaDiaria(req, res) {
+  if (pausaNoturnaAtiva()) return res.status(200).json({ status: "pausado_madrugada", janela: "06h-17h BRT", tipo: "coluna_auto", generated: 0 });
+  const resultados = [];
+  for (const slug of Object.keys(COLUNA_AUTO_PERSONAS)) {
+    const persona = COLUNA_AUTO_PERSONAS[slug];
+    try {
+      const inicioHoje = new Date();
+      inicioHoje.setUTCHours(3, 0, 0, 0);
+      if (new Date().getUTCHours() < 3) inicioHoje.setUTCDate(inicioHoje.getUTCDate() - 1);
+      const { count: jaHoje } = await supabase.from("posts").select("id", { count: "exact", head: true })
+        .eq("publish_method", "colunista").eq("subcategoria_slug", slug)
+        .gte("created_at", inicioHoje.toISOString());
+      if (jaHoje > 0) { resultados.push({ slug, status: "ja_gerada_hoje" }); continue; }
+
+      const { data: ultimas } = await supabase.from("posts").select("metrics")
+        .eq("publish_method", "colunista").eq("subcategoria_slug", slug)
+        .order("created_at", { ascending: false }).limit(5);
+      const idsUsados = new Set((ultimas || []).map(p => p?.metrics?.coluna_fonte_post_id).filter(Boolean));
+
+      const fonte = await buscarFonteColunaAuto(persona.categorias, idsUsados);
+      if (!fonte) { resultados.push({ slug, status: "sem_fonte" }); continue; }
+
+      const tema = plain(fonte.titulo || "");
+      const contexto = plain(fonte.conteudo || "").slice(0, 3000);
+      const { titulo, corpo } = await rewriteColuna(persona.nome, persona.tag, persona.bio, tema, "", contexto);
+      const hash = crypto.createHash("md5").update(slug + "_" + fonte.id + "_" + Date.now()).digest("hex");
+      const post = {
+        titulo: stripTitle(titulo), conteudo: wrapColunaConteudoAuto(corpo, slug),
+        comentario_fixado: "", imagem: null, hash,
+        status: "pendente", approved: false, publish_method: "colunista",
+        published_at: null, user_tags: JSON.stringify(["colunistas"]),
+        subcategoria: persona.nome, subcategoria_slug: slug,
+        collaborators: "[]", metrics: { coluna_fonte_post_id: fonte.id, coluna_auto: true },
+        priority: 1, retry_count: 0, max_retries: 3
+      };
+      const { data: saved, error } = await supabase.from("posts").insert(post).select("id").maybeSingle();
+      if (error) { resultados.push({ slug, status: "erro_db", error: error.message }); continue; }
+      await log("info", `[coluna-auto] ${persona.nome}: ${titulo?.slice(0, 60)} (fonte: ${(fonte.titulo || "").slice(0, 40)})`);
+      resultados.push({ slug, status: "gerada", id: saved?.id, titulo });
+    } catch (e) {
+      resultados.push({ slug, status: "erro", error: e.message });
+    }
+  }
+  return res.status(200).json({ status: "ok", tipo: "coluna_auto", resultados });
+}
+
 // 30/08/2026 — cron nativo da Vercel (Pro, ativado hoje) dispara via GET,
 // com os parâmetros direto na URL configurada em vercel.json — nunca tem
 // corpo (body). Autenticado pelo MESMO token admin já usado em todo o
@@ -2921,6 +3046,7 @@ export default async function handler(req, res) {
     if (body.tipo === "internacional") return autoInternacional(req, res, rec);
     if (body.tipo === "economia_mercado") return autoEconomia(req, res, rec);
     if (body.tipo === "fofocas") return autoFofocas(req, res, rec);
+    if (body.tipo === "coluna_auto") return autoColunaDiaria(req, res);
     return autoMaterias(req, res, rec);
   }
   catch (e) { await log("error", `[pipeline] erro crítico: ${e.message?.slice(0,200)}`);
