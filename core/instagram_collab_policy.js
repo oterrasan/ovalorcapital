@@ -1,8 +1,13 @@
 const DEFAULT_SOURCES = ["ovalorcapital", "obrasilon"];
-// 26/09/2026 — @amichelefroes passa a aceitar manualmente (perfil ainda não
-// configurado), igual ao @oterrasan.
-const DEFAULT_RECIPIENTS = ["souabetaferreira", "adriana.ferreirasp"];
-const NEVER_AUTO_ACCEPT = new Set(["oterrasan", "amichelefroes"]);
+const DEFAULT_RECIPIENTS = ["souabetaferreira", "adriana.ferreirasp", "amichelefroes", "obrasilon"];
+// 22/12/2026 — Roberto: "O meu perfil pessoal, o Oterrasan, não tem aceite
+// automático. Ele não recebe e não aceita nada automático. São apenas os
+// demais que fazem isso." Exclusão incondicional, sem exceção de tag (nem
+// feed_coluna, nem reel) — @oterrasan sempre aceita manualmente, no app.
+// @amichelefroes não precisa de exclusão própria aqui: sem conta real
+// configurada em ig_accounts (sem ig_user_id/token), o lookup em
+// acceptCollabsForMedia() já pula ela sozinho ("conta_nao_encontrada_ou_sem_token").
+const NEVER_AUTO_ACCEPT = new Set(["oterrasan"]);
 
 export function normalizeInstagramUsername(value) {
   return String(value || "").trim().replace(/^@+/, "").toLowerCase();
@@ -24,17 +29,18 @@ export function normalizeCollabPolicy(raw) {
   };
 }
 
-// 15/12/2026 — Roberto: "REMOVA TODO TIPO DE COLABS DO OVC [...] E sem
-// aceite automático. Eu aceito quando quiser." Este era o OUTRO mecanismo de
-// aceite automático (rede de segurança por polling, ver
-// handleIgCollabAutoProcess em api/manage.js) — sem desligar ele também,
-// a automação continuaria aceitando convite sozinha por aqui mesmo depois
-// de zerar o aceite instantâneo em core/instagram.js. Sempre false agora,
-// não importa o que a config (IG_COLLAB_AUTO_ACCEPT_ENABLED/_POLICY) tenha
-// guardado — nenhum convite é mais aceito automaticamente por nenhum
-// caminho. Aceite sempre manual, no app.
-export function shouldAutoAcceptCollab() {
-  return false;
+// 22/12/2026 — restaurado por pedido explícito de Roberto ("as colabs devem
+// voltar a aceitarem e curtirem automaticamente"), com @oterrasan sempre
+// excluído (ver NEVER_AUTO_ACCEPT acima). Este é o mecanismo de rede de
+// segurança por polling (handleIgCollabAutoProcess em api/manage.js) — o
+// caminho principal, quase instantâneo, é acceptCollabsForMedia() em
+// core/instagram.js, chamado na hora da publicação.
+export function shouldAutoAcceptCollab({ recipient, source, policy } = {}) {
+  const normalized = normalizeCollabPolicy(policy);
+  const recipientUsername = normalizeInstagramUsername(recipient);
+  const sourceUsername = normalizeInstagramUsername(source);
+  if (!recipientUsername || !sourceUsername || NEVER_AUTO_ACCEPT.has(recipientUsername)) return false;
+  return normalized.recipients.includes(recipientUsername) && normalized.sources.includes(sourceUsername);
 }
 
 export const COLLAB_POLICY_DEFAULTS = Object.freeze({
