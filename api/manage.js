@@ -959,6 +959,13 @@ function buildArticleUrl(post) {
   return `${SITE_BASE}/${catPath}/${slug}-${id8}/`;
 }
 
+// 22/12/2026 — mesma chave que api/run_portal.js grava em
+// metrics.autor_slug (sortearAutorGeral()) e api/article.js resolve pra
+// exibir na página — duplicada aqui sem import cruzado, convenção já
+// usada no projeto inteiro. "redacao-ovc" sem entrada = cai no default
+// "Redação OVC" de sempre.
+const AUTOR_GERAL_NOME = { "roberto-terrasan": "Roberto Terrasan", "adriana-ferreira": "Adriana Ferreira" };
+
 function buildInstagramCaption(post) {
   const date = new Date().toLocaleDateString("pt-BR", {
     timeZone: "America/Sao_Paulo",
@@ -991,7 +998,8 @@ function buildInstagramCaption(post) {
     const avisoJuridico = "A opinião dos colunistas não reflete necessariamente a opinião do portal O Valor Capital e do Grupo Terrasan.";
     return fitInstagramCaption(body, avisoJuridico, hashtags, ctaBlock, location, hookColuna);
   }
-  const signature = "Redação OVC — " + date;
+  const autorNome = AUTOR_GERAL_NOME[post.metrics?.autor_slug] || "Redação OVC";
+  const signature = autorNome + " — " + date;
   const hook = buildCaptionHook(post.titulo, category);
   return fitInstagramCaption(body, signature, hashtags, ctaBlock, location, hook);
 }

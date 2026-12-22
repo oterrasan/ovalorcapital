@@ -64,6 +64,14 @@ const CAT_LABEL = {
   tributacao: "Economia", regulacao: "Economia"
 };
 
+// 22/12/2026 — Roberto: "tem que ter assinatura em todas, divida
+// percentualmente, entre adriana, eu e a redacao ovc". Mesma chave que
+// api/run_portal.js grava em metrics.autor_slug (sortearAutorGeral()) —
+// duplicada aqui sem import cruzado, convenção já usada no projeto
+// inteiro. "redacao-ovc" não tem entrada — cai no default "Redação OVC"
+// de sempre.
+const AUTOR_GERAL_NOME = { "roberto-terrasan": "Roberto Terrasan", "adriana-ferreira": "Adriana Ferreira" };
+
 const STATIC_DIRS = new Set(["js", "css", "assets", "images", "img", "fonts"]);
 const templates = new Map();
 
@@ -195,10 +203,10 @@ function renderMediaServer(videoUrl, image, title) {
   return `<div class="ovc-art-video-wrap"><video class="ovc-art-video" controls playsinline preload="metadata"${posterAttr} src="${esc(videoUrl)}">Seu navegador não suporta reprodução de vídeo. <a href="${esc(videoUrl)}">Baixar o vídeo</a>.</video><div class="ovc-art-video-caption">${esc(title)}</div></div>`;
 }
 
-function renderArticleHeroServer({ title, subtitle, body, image, videoUrl, catPath, catLabel, subcategory, publishedAt }) {
+function renderArticleHeroServer({ title, subtitle, body, image, videoUrl, catPath, catLabel, subcategory, publishedAt, autorNome }) {
   const c = corCat(catPath);
   const breadcrumb = `<nav style="font-size:12px;color:#94a3b8;margin-bottom:20px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;"><a href="/" style="color:#94a3b8;text-decoration:none;">Início</a><span>&rsaquo;</span><a href="/${catPath}/" style="color:#94a3b8;text-decoration:none;">${esc(catLabel)}</a>${subcategory ? `<span>&rsaquo;</span><span style="color:#64748b;">${esc(subcategory)}</span>` : ""}</nav>`;
-  const metaLine = `<div style="display:flex;align-items:center;gap:10px;margin-bottom:16px;flex-wrap:wrap;"><span style="display:inline-block;background:${c};color:#fff;font-size:11px;font-weight:700;padding:4px 12px;border-radius:4px;text-transform:uppercase;letter-spacing:.08em;">${esc(catLabel)}</span>${subcategory ? `<span style="font-size:11px;color:#64748b;font-weight:600;">${esc(subcategory)}</span>` : ""}<span style="font-size:13px;color:#64748b;">Redação OVC &middot; ${dataLongaServer(publishedAt)}</span><span style="font-size:11px;color:#94a3b8;background:#f1f5f9;padding:3px 9px;border-radius:20px;">&#9201; ${estimarLeituraServer(body)}</span></div>`;
+  const metaLine = `<div style="display:flex;align-items:center;gap:10px;margin-bottom:16px;flex-wrap:wrap;"><span style="display:inline-block;background:${c};color:#fff;font-size:11px;font-weight:700;padding:4px 12px;border-radius:4px;text-transform:uppercase;letter-spacing:.08em;">${esc(catLabel)}</span>${subcategory ? `<span style="font-size:11px;color:#64748b;font-weight:600;">${esc(subcategory)}</span>` : ""}<span style="font-size:13px;color:#64748b;">${esc(autorNome || "Redação OVC")} &middot; ${dataLongaServer(publishedAt)}</span><span style="font-size:11px;color:#94a3b8;background:#f1f5f9;padding:3px 9px;border-radius:20px;">&#9201; ${estimarLeituraServer(body)}</span></div>`;
   const h1 = `<h1 style="font-size:30px;font-weight:900;line-height:1.18;margin:0 0 16px;color:var(--text-main,#0f172a);letter-spacing:-.02em;">${esc(title)}</h1>`;
   const sub = subtitle ? `<p style="font-size:18px;color:#475569;margin:0 0 4px;line-height:1.6;font-style:italic;border-left:4px solid ${c};padding:6px 0 6px 16px;">${esc(subtitle)}</p>` : "";
   const media = renderMediaServer(videoUrl, image, title);
@@ -268,6 +276,12 @@ export default async function handler(req, res) {
     const tpl = getTemplate(tplPath) || getTemplate("politica");
     if (!tpl) return res.status(500).send("template not found");
 
+    // 22/12/2026 — sorteado em api/run_portal.js (sortearAutorGeral()) na
+    // hora de salvar, gravado em metrics.autor_slug — aqui só resolve o
+    // nome pra exibir. Coluna (ALLOWED_COLUNISTAS_SLUGS) já assina com o
+    // próprio nome DENTRO do corpo, nunca passa por aqui.
+    const autorNome = AUTOR_GERAL_NOME[row.metrics?.autor_slug] || "Redação OVC";
+
     const preload = {
       id: row.id,
       titulo: title,
@@ -279,6 +293,7 @@ export default async function handler(req, res) {
       video: row.video_url || "",
       categoria: articleCat,
       subcategoria: row.subcategoria || "",
+      autor: autorNome,
       tags,
       slug: slugClean,
       url: `/${catPath}/${slugClean}-${id8}/`,
@@ -294,7 +309,9 @@ export default async function handler(req, res) {
       image: [image],
       datePublished: publishedAt,
       dateModified: modifiedAt,
-      author: [{ "@type": "Organization", name: "Redação OVC", url: BASE }],
+      author: autorNome === "Redação OVC"
+        ? [{ "@type": "Organization", name: "Redação OVC", url: BASE }]
+        : [{ "@type": "Person", name: autorNome }],
       publisher: {
         "@type": "Organization",
         name: "O Valor Capital",
@@ -367,7 +384,8 @@ export default async function handler(req, res) {
         catPath,
         catLabel,
         subcategory: row.subcategoria || "",
-        publishedAt
+        publishedAt,
+        autorNome
       });
       html = html.replace(
         '<div class="ovc-panel" data-hero-card></div>',
