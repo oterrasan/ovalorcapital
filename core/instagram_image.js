@@ -831,6 +831,26 @@ async function _getGeminiKeysPhoto() {
   } catch (_) {}
   return [];
 }
+// 22/12/2026 — BUG RAIZ REAL ENCONTRADO E CORRIGIDO (Roberto reclamava disso
+// há muito tempo, confirmado com teste real contra a API do Gemini, não
+// suposição): o Gemini (gemini-flash-lite-latest) NUNCA de fato recalcula
+// coordenadas pra um sistema de pixel arbitrário que você descreve só em
+// texto — ele sempre raciocina e responde na escala normalizada 0-1000 que
+// é nativa/documentada do modelo (box_2d:[ymin,xmin,ymax,xmax]), e quando o
+// prompt antigo pedia "pixels reais num sistema WxH", ele simplesmente
+// devolvia os MESMOS números da escala 0-1000, só re-rotulados como se
+// fossem pixel — nunca reescalou de verdade. Pra foto com W/H bem diferente
+// de ~1000 (ex.: 1600x800, a mais comum do pipeline), isso produz uma caixa
+// completamente deslocada: testado ao vivo, o prompt antigo devolveu
+// x=441 pra uma foto real de 1600px de largura (Dilma Rousseff, rosto
+// centrado em ~x:780-1080) — o MESMO número bruto que o formato nativo
+// 0-1000 devolveu como xmin=442 (ou seja, 44,2% da largura, não o pixel
+// 441 literal). O recorte saía todo deslocado pra esquerda, cortando o
+// rosto de verdade. Fix: pedir SEMPRE no formato nativo normalizado
+// 0-1000 (sem tentar convencer o modelo a pensar em pixel arbitrário) e
+// fazer a conversão pra pixel real NÓS MESMOS, com o width/height que já
+// temos de verdade — testado de novo com a mesma foto da Dilma e a
+// conversão bateu certinho com o rosto real (confirmado visualmente).
 async function findSubjectBoxGemini(buffer, width, height) {
   try {
     const keys = await _getGeminiKeysPhoto();
@@ -841,13 +861,13 @@ async function findSubjectBoxGemini(buffer, width, height) {
       if (meta.format) mimeType = `image/${meta.format === "jpg" ? "jpeg" : meta.format}`;
     } catch (_) {}
     const base64 = buffer.toString("base64");
-    const prompt = `This photo is exactly ${width} pixels wide and ${height} pixels tall. Find the main newsworthy subject (usually a person's face/head, the most prominent person in focus). Respond ONLY with compact valid JSON, no markdown, no code fences, no explanation, using PIXEL coordinates in that exact ${width}x${height} coordinate system (NOT normalized, NOT 0-1, real pixel integers): {"found":true,"x":123,"y":45,"w":200,"h":260} where x,y is the top-left pixel of a bounding box around the subject's head and face, and w,h is its width and height in pixels. If no clear single subject, respond {"found":false}.`;
+    const prompt = `Find the main newsworthy subject's HEAD AND FACE (not the whole body — just head/face, a bit of neck is fine) in this photo. Output a bounding box as JSON: {"found":true,"box_2d":[ymin,xmin,ymax,xmax]} where each value is normalized to a 0-1000 scale relative to the image (0=top/left edge, 1000=bottom/right edge). If there is no clear single subject, respond {"found":false}. Respond ONLY with the JSON object, no markdown, no code fences, no explanation.`;
     const body = {
       contents: [{ role: "user", parts: [
         { text: prompt },
         { inline_data: { mime_type: mimeType, data: base64 } }
       ] }],
-      generationConfig: { temperature: 0, maxOutputTokens: 150 }
+      generationConfig: { temperature: 0, maxOutputTokens: 300 }
     };
     for (const key of keys) {
       try {
@@ -863,14 +883,23 @@ async function findSubjectBoxGemini(buffer, width, height) {
         if (!res.ok) { if ([429, 503, 401, 403].includes(res.status)) continue; return null; }
         const d = await res.json();
         const text = d.candidates?.[0]?.content?.parts?.[0]?.text || "";
-        const m = text.match(/\{[^}]+\}/);
+        // O modelo às vezes embrulha em ```json ... ``` mesmo pedindo pra não —
+        // tira qualquer code fence antes de procurar o array/objeto real.
+        const clean = text.replace(/```json|```/g, "").trim();
+        const m = clean.match(/\{[\s\S]*\}/);
         if (!m) return null;
         const j = JSON.parse(m[0]);
-        if (!j?.found) return null;
-        const x = Number(j.x), y = Number(j.y), w = Number(j.w), h = Number(j.h);
-        if (![x, y, w, h].every(Number.isFinite) || w <= 0 || h <= 0) return null;
-        // Sanidade: tem que caber dentro da própria foto, senão é lixo.
-        if (x < -width || y < -height || x > width || y > height || w > width * 1.5 || h > height * 1.5) return null;
+        if (!j?.found || !Array.isArray(j.box_2d) || j.box_2d.length !== 4) return null;
+        const [ymin, xmin, ymax, xmax] = j.box_2d.map(Number);
+        if (![ymin, xmin, ymax, xmax].every(Number.isFinite)) return null;
+        // Sanidade na própria escala normalizada (0-1000), antes de converter —
+        // pega resposta degenerada/invertida sem depender do width/height real.
+        if (xmin < 0 || ymin < 0 || xmax > 1000 || ymax > 1000 || xmax <= xmin || ymax <= ymin) return null;
+        const x = Math.round((xmin / 1000) * width);
+        const y = Math.round((ymin / 1000) * height);
+        const w = Math.round(((xmax - xmin) / 1000) * width);
+        const h = Math.round(((ymax - ymin) / 1000) * height);
+        if (w <= 0 || h <= 0) return null;
         return { x: Math.max(0, x), y: Math.max(0, y), w, h };
       } catch (_) { continue; }
     }
