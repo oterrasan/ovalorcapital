@@ -260,6 +260,7 @@ export default async function handler(req, res) {
     if (action === "feed_remontar") return handleFeedRemontar(req, res, body);
     if (action === "feed_listar_pendentes") return handleFeedListarPendentes(req, res, body);
     if (action === "feed_set_adjustments") return handleFeedSetAdjustments(req, res, body);
+    if (action === "feed_preview") return handleFeedPreview(req, res, body);
     if (action === "reels_regenerar_nao_publicados") return handleReelsRegenerarNaoPublicados(req, res, body);
     if (action === "reels_render_capa") return handleReelsRenderCapa(req, res, body);
     if (action === "reels_auto_publish") return handleReelsAutoPublish(req, res, body);
@@ -2437,6 +2438,48 @@ async function handleFeedSetAdjustments(req, res, body) {
   if (!resultado.ok) return res.status(200).json({ ok: false, error: resultado.error || "falha_ao_montar" });
   const { data: fresh } = await supabase.from("posts").select("metrics").eq("id", postId).single();
   return res.status(200).json({ ok: true, metrics: fresh?.metrics || null });
+}
+
+// 24/12/2026 — Roberto, furioso, com razão: a tela "Ajustar foto, manchete
+// e borda do Feed" sempre mostrou uma SIMULAÇÃO em CSS do resultado (texto
+// na própria tela: "A prévia aqui é aproximada") — e comparando a imagem
+// REAL já publicada de uma matéria real (Ministros de Lula 2027) contra
+// essa simulação, a divergência era visível de verdade: falta o badge de
+// categoria, falta o ícone da marca (só o texto), proporção da foto
+// diferente. "EU QUERO QUE ESTA TELA MOSTRE EXATAMENTE O QUE VAI PRO AR...
+// QUERO QUE SEJA O ESPELHO PERFEITO, IDENTICO."
+// Esta action gera a imagem de VERDADE (mesma buildInstagramImageBuffer
+// usada por _prepararFeedParaAprovacao/handleIgPublish — nunca uma
+// reconstrução em CSS) com o layout/manchete/borda que o editor tem
+// agora, SEM gravar nada no banco nem fazer upload pro Storage — devolve
+// o buffer direto como data URL. O Feed é síncrono (ao contrário do Reel,
+// que depende de um runner externo de ffmpeg) — dá pra gerar a prévia
+// real a cada ajuste, com debounce no frontend, sem precisar de fila.
+async function handleFeedPreview(req, res, body) {
+  if (!checkAdmin(req, body)) return res.status(401).json({ ok: false, error: "unauthorized" });
+  const postId = String(body?.post_id || "").trim();
+  if (!postId) return res.status(400).json({ ok: false, error: "post_id_obrigatorio" });
+
+  const { data: post, error } = await supabase.from("posts").select("id,titulo,imagem,user_tags,subcategoria_slug").eq("id", postId).single();
+  if (error || !post) return res.status(404).json({ ok: false, error: "post_not_found" });
+  if (!post.imagem) return res.status(400).json({ ok: false, error: "sem_imagem" });
+
+  let layout = null;
+  if (body?.layout !== undefined && body.layout !== null) {
+    layout = _feedSanitizarLayout(body.layout);
+    if (!layout) return res.status(400).json({ ok: false, error: "enquadramento_invalido" });
+  }
+  const headline = (body?.headline !== undefined && body.headline !== null) ? _feedSanitizarManchete(body.headline) : null;
+  const bordaCor = (body?.borda_cor !== undefined && body.borda_cor !== null) ? _reelsSanitizarBordaCor(body.borda_cor) : null;
+
+  try {
+    const { buildInstagramImageBuffer } = await _loadInstagramImage();
+    const colunista = await resolveColunistaFeedSignature(post);
+    const buffer = await buildInstagramImageBuffer(post.imagem, { title: post.titulo, tags: post.user_tags, layout, headline, bordaCor, colunista });
+    return res.status(200).json({ ok: true, preview_url: "data:image/jpeg;base64," + buffer.toString("base64") });
+  } catch (e) {
+    return res.status(200).json({ ok: false, error: redactSecrets(e?.message || String(e)) });
+  }
 }
 
 // ══════════════════════════════════════════════════════
