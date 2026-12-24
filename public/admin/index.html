@@ -3475,7 +3475,7 @@ function BrasilOnAdmin() {
             <div style={{height:1,background:'var(--border)',margin:'20px 0'}}></div>
             <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(180px,1fr))',gap:16}}>
               <div className="form-group"><label className="form-label">Funcionamento</label><label style={{display:'flex',alignItems:'center',gap:10,height:40}}><input type="checkbox" checked={igConfig.enabled} disabled={!igStatus?.ready} onChange={e=>setIgConfig({...igConfig,enabled:e.target.checked})}/><span>{igConfig.enabled?'Ligada':'Desligada'}</span></label></div>
-              <div className="form-group"><label className="form-label">Intervalo</label><select className="form-input" value={igConfig.interval} onChange={e=>setIgConfig({...igConfig,interval:Number(e.target.value)})}>{[15,30,45,60].map(v=><option key={v} value={v}>{v} minutos</option>)}</select></div>
+              <div className="form-group"><label className="form-label">Intervalo</label><select className="form-input" value={igConfig.interval} onChange={e=>setIgConfig({...igConfig,interval:Number(e.target.value)})}>{[30,45,60].map(v=><option key={v} value={v}>{v} minutos</option>)}</select></div>
               <div className="form-group"><label className="form-label">Limite diário</label><input className="form-input" type="number" min="1" max="100" value={igConfig.dailyLimit} onChange={e=>setIgConfig({...igConfig,dailyLimit:Number(e.target.value)})}/></div>
             </div>
             <div className="form-group"><label className="form-label">Categorias</label><div style={{display:'flex',gap:10,flexWrap:'wrap'}}>{igCategories.map(([id,label])=><label key={id} style={{display:'flex',alignItems:'center',gap:7,padding:'9px 12px',border:'1px solid var(--border)',borderRadius:6}}><input type="checkbox" checked={igConfig.categories.includes(id)} onChange={()=>toggleIgCategory(id)}/><span>{label}</span></label>)}</div></div>
@@ -5103,7 +5103,7 @@ function AutomacaoInstagram() {
     setSistemaLigado(latest.SISTEMA_LIGADO!=='off');
     setMasterLiberada(latest.IG_PUBLICACAO_AUTOMATICA_LIBERADA==='on');
     let cats=CATEGORIAS.map(x=>x[0]); try{const parsed=JSON.parse(latest.IG_AUTOMATION_CATEGORIES||'[]');if(Array.isArray(parsed)&&parsed.length)cats=parsed;}catch{}
-    setCfg({enabled:latest.IG_AUTOMATION_ENABLED!=='off',interval:Number(latest.IG_AUTOMATION_INTERVAL||15),dailyLimit:Number(latest.IG_AUTOMATION_DAILY_LIMIT??0),categories:cats,lastRun:Number(latest.IG_AUTOMATION_LAST_RUN||0)});
+    setCfg({enabled:latest.IG_AUTOMATION_ENABLED!=='off',interval:Number(latest.IG_AUTOMATION_INTERVAL||30),dailyLimit:Number(latest.IG_AUTOMATION_DAILY_LIMIT??0),categories:cats,lastRun:Number(latest.IG_AUTOMATION_LAST_RUN||0)});
     setAutoAprova(latest.IG_AUTOMATION_FEED_AUTO_APROVA!=='off');
     setReelsEnabled(latest.REELS_AUTOMATION_ENABLED==='on');
     setCapturaEnabled(latest.REELS_CAPTURA_ENABLED!=='off');
@@ -5123,7 +5123,7 @@ function AutomacaoInstagram() {
     setSaving(true);setMsg('');
     try{
       await setConfig('IG_AUTOMATION_ENABLED',cfg.enabled?'on':'off');
-      await setConfig('IG_AUTOMATION_INTERVAL',Math.max(15,Number(cfg.interval)||15));
+      await setConfig('IG_AUTOMATION_INTERVAL',Math.max(30,Number(cfg.interval)||30));
       await setConfig('IG_AUTOMATION_DAILY_LIMIT',Math.max(0,Number(cfg.dailyLimit)||0));
       await setConfig('IG_AUTOMATION_CATEGORIES',JSON.stringify(cfg.categories));
       if (publicador.feed !== 'ovalorcapital') {
@@ -5330,7 +5330,7 @@ function AutomacaoInstagram() {
         <div style={{padding:20}}>
           <div className="ig-auto-config">
             <div className="form-group"><label className="form-label">Conta que publica o feed</label><select className="form-input" value={publicador.feed} onChange={e=>setPublicador({...publicador,feed:e.target.value})}><option value="ovalorcapital">@ovalorcapital (padrão)</option><option value="oterrasan">@oterrasan + collab @ovalorcapital</option></select></div>
-            <div className="form-group"><label className="form-label">Intervalo entre posts</label><select className="form-input" value={cfg.interval} onChange={e=>setCfg({...cfg,interval:Number(e.target.value)})}>{[15,30,45,60].map(v=><option key={v} value={v}>{v} minutos</option>)}</select></div>
+            <div className="form-group"><label className="form-label">Intervalo entre posts</label><select className="form-input" value={cfg.interval} onChange={e=>setCfg({...cfg,interval:Number(e.target.value)})}>{[30,45,60].map(v=><option key={v} value={v}>{v} minutos</option>)}</select></div>
             <div className="form-group"><label className="form-label">Limite por dia (0 = sem limite)</label><input className="form-input" type="number" min="0" value={cfg.dailyLimit} onChange={e=>setCfg({...cfg,dailyLimit:e.target.value})}/></div>
           </div>
           <div className="form-group"><label className="form-label">Categorias que vão para o feed</label><div style={{display:'flex',gap:10,flexWrap:'wrap'}}>{CATEGORIAS.map(([id,label])=><label key={id} style={{display:'flex',alignItems:'center',gap:7,padding:'9px 12px',border:'1px solid var(--border)',borderRadius:6,cursor:'pointer'}}><input type="checkbox" checked={cfg.categories.includes(id)} onChange={()=>toggleCat(id)}/><span>{label}</span></label>)}</div></div>

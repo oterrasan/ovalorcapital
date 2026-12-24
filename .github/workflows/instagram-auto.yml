@@ -55,30 +55,39 @@ name: Instagram - Publicação Automática
 #
 # 01/10/2026 — Roberto ("reprogramar tudo", madrugada, conversa completa
 # sobre reach do Instagram): "quero que saia uma publicacao a cada meia
-# hora - das 08h até 17h sem pausas." ESTADO ATUAL, vigente: janela única
-# 08h-17h BRT, SEM bloco de manhã/pausa (os 2 cron separados de 11/09 — um
-# pra manhã, outro pra tarde — colapsam num só, já que não há mais pausa
-# no meio). Zero colaborador no feed do @ovalorcapital (ver
-# core/instagram.js, collaboratorForFeedPost) e seleção 60% política+
-# polícia/40% resto (ver api/manage.js, _igAutoProcessAccount) atualizados
-# junto, no mesmo pedido. Gate redundante em api/manage.js
-# (_igAutoDentroDaJanelaAtiva) atualizado junto — manter os dois sempre em
-# sincronia exata. Brasil ON (brasilon/*) NÃO foi tocado — Roberto foi
-# explícito: "o brasil oN por enquanto nao muda NADA". O Reel mantém a
-# janela própria dele (REELS_JANELA_*, 08h-22h, inalterada) — Roberto
-# marcou "os reels vão trabalhar diferente, vamos falar deles já já",
-# então a alternância feed/Reel continua na lógica dinâmica já existente
+# hora - das 08h até 17h sem pausas." Janela única 08h-17h BRT, SEM bloco
+# de manhã/pausa (os 2 cron separados de 11/09 — um pra manhã, outro pra
+# tarde — colapsam num só, já que não há mais pausa no meio). Zero
+# colaborador no feed do @ovalorcapital (ver core/instagram.js,
+# collaboratorForFeedPost) e seleção 60% política+polícia/40% resto (ver
+# api/manage.js, _igAutoProcessAccount) atualizados junto, no mesmo
+# pedido. Gate redundante em api/manage.js (_igAutoDentroDaJanelaAtiva)
+# atualizado junto — manter os dois sempre em sincronia exata. Brasil ON
+# (brasilon/*) NÃO foi tocado — Roberto foi explícito: "o brasil oN por
+# enquanto nao muda NADA". O Reel mantém a janela própria dele
+# (REELS_JANELA_*, 08h-22h, inalterada) — Roberto marcou "os reels vão
+# trabalhar diferente, vamos falar deles já já", então a alternância
+# feed/Reel continua na lógica dinâmica já existente
 # (_igAutoFeedDeveCederParaReel/_reelsDeveEsperarFeed), não a sequência
 # estrita FEED,FEED,REEL por slot que ele descreveu — fica pra quando ele
-# confirmar os detalhes dos Reels.
+# confirmar os detalhes dos Reels. SUBSTITUÍDA em 24/12/2026.
+#
+# 24/12/2026 — Roberto: "Programe as automacoes para funcionarem em um
+# novo horario de janelas, ambos, brasilon e ovalorcapital, ligando
+# 08h00 - parando 18hrs, intervalo de publicacao de meia em meia hora."
+# ESTADO ATUAL, vigente: janela única 08h-18h BRT (só o fim mudou,
+# 17h→18h — início e ritmo de 30min já eram os de 01/10/2026). Brasil ON
+# atualizado junto (brasilon/api/manage.js e brasilon/vercel.json), desta
+# vez sim — Roberto pediu explicitamente as duas automações juntas.
+# Reels do OVC continuam fora deste pedido (janela própria, inalterada).
 #
 # Cron é sempre UTC (não existe opção de timezone, nem no Actions nem na
 # Vercel — já confirmado nesta mesma sessão pro cron nativo da Vercel).
-# BRT = UTC-3 (some 3 pra converter BRT→UTC). Ativo 08h-17h BRT = 11h-20h
-# UTC — como o gate é [início, fim) (vale até 16:59 BRT, nunca 17:00),
-# a hora UTC 20 (17h-17h59 BRT) já fica de fora: cron cobre as horas UTC
-# 11 a 19 inteiras, a cada 30min (*/30 11-19 * * *). Corte 17h-08h BRT =
-# 20h-11h UTC (todo o resto do dia, sem disparo do job `publicar`).
+# BRT = UTC-3 (some 3 pra converter BRT→UTC). Ativo 08h-18h BRT = 11h-21h
+# UTC — como o gate é [início, fim) (vale até 17:59 BRT, nunca 18:00),
+# a hora UTC 21 (18h-18h59 BRT) já fica de fora: cron cobre as horas UTC
+# 11 a 20 inteiras, a cada 30min (*/30 11-20 * * *). Corte 18h-08h BRT =
+# 21h-11h UTC (todo o resto do dia, sem disparo do job `publicar`).
 #
 # 10/09/2026 (fila prioritária) — cron dedicado `*/5 * * * *` criado aqui
 # nesta mesma janela, SÓ pra publicar a fila que Roberto monta manualmente
@@ -108,7 +117,7 @@ name: Instagram - Publicação Automática
 # ele aprovar depois, nunca publica nada sozinho.
 on:
   schedule:
-    - cron: '*/30 11-19 * * *'
+    - cron: '*/30 11-20 * * *'
     - cron: '*/10 * * * *'
   workflow_dispatch:
     inputs:
@@ -691,7 +700,7 @@ jobs:
           rm -f "$RUNNER_TEMP/ytdlp-cookies.txt"
 
   publicar:
-    if: github.event.inputs.prioridade != '1' && (github.event_name != 'schedule' || github.event.schedule == '*/30 11-19 * * *')
+    if: github.event.inputs.prioridade != '1' && (github.event_name != 'schedule' || github.event.schedule == '*/30 11-20 * * *')
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
