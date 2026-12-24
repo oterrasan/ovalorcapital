@@ -1364,11 +1364,23 @@ async function _igAutoConfig() {
     // via Gemini Vision + caixa branca) está correto: "AGORA O LAYOUT ETÁ
     // CORRETO ENTAO LIBERA!!!! NAO DA PRA EU FICAR APROVANDO UM A UM." —
     // reverte, só pro Feed, a exigência de aprovação manual criada em
-    // 30/11/2026 (ver comentário em FEED_TEMPLATE_VERSION acima). Default
-    // "off" (continua exigindo aprovação) até ele ligar — nunca muda
-    // comportamento de quem não setou essa chave. Toggle próprio no admin
-    // (Automação Instagram → card Feed → "Publicar sem aprovar").
-    autoAprova: latest.IG_AUTOMATION_FEED_AUTO_APROVA === "on"
+    // 30/11/2026 (ver comentário em FEED_TEMPLATE_VERSION acima).
+    // 24/12/2026 — BUG REAL, confirmado 2x em 2 dias: essa linha em
+    // `config` (sem constraint unique real, gravada via delete+insert pelo
+    // botão do admin) sumiu sozinha duas vezes — sem nenhum código que a
+    // apague de propósito, sem explicação provável achada no código. Com
+    // `=== "on"` (fail-CLOSED), a simples ausência da linha volta a travar
+    // tudo em aprovação manual, silenciosamente, por até 2 dias sem
+    // ninguém perceber. Roberto, furioso, com razão: "ESTOU CANSADO
+    // DISSO... DEIXA ISSO FUNCIONANDO E BLINDADO." Fix definitivo: inverte
+    // pra fail-OPEN (`!== "off"`), mesmo padrão já usado 2 linhas acima
+    // pra IG_AUTOMATION_ENABLED — a AUSÊNCIA da linha (por qualquer razão
+    // futura, inclusive uma ainda não descoberta) nunca mais trava a
+    // publicação automática; só um "off" GRAVADO DE VERDADE (clique real
+    // em "Exigir aprovação de novo" no admin) desliga. Nunca mais depende
+    // de uma única linha frágil continuar existindo pra o sistema
+    // funcionar — ela só precisa existir pra PARAR.
+    autoAprova: latest.IG_AUTOMATION_FEED_AUTO_APROVA !== "off"
   };
 }
 
