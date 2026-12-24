@@ -6157,16 +6157,24 @@ function FeedEnquadramentoEditor({ post, onDone, onClose }) {
     return normalizado;
   };
 
+  // layout atual, no formato que o backend espera (ou null = "automático,
+  // sem mudança real desde que abriu o editor") — usado tanto ao salvar
+  // quanto (24/12/2026) na prévia real, pra nunca divergir um do outro.
+  const layoutParaApi = () => {
+    if (!layout) return null;
+    const soLayout = !t.layout && autoInicialRef.current && JSON.stringify(layout) === autoInicialRef.current;
+    if (soLayout) return null;
+    return {
+      crop: { l: +layout.crop.l.toFixed(4), t: +layout.crop.t.toFixed(4), r: +layout.crop.r.toFixed(4), b: +layout.crop.b.toFixed(4) },
+      rect: { x: Math.round(layout.rect.x), y: Math.round(layout.rect.y), w: Math.round(layout.rect.w / 2) * 2, h: Math.round(layout.rect.h / 2) * 2 }
+    };
+  };
   const salvar = async (automatico) => {
     const msg = automatico ? 'Voltar para a montagem automática do sistema e remontar a foto?' : 'Aplicar este enquadramento e remontar a foto?';
     if (!confirm(msg)) return;
     setSalvando(automatico ? 'Voltando ao automático...' : 'Montando...');
     try {
-      const soLayout = !t.layout && autoInicialRef.current && JSON.stringify(layout) === autoInicialRef.current;
-      const L = (automatico || soLayout) ? null : {
-        crop: { l: +layout.crop.l.toFixed(4), t: +layout.crop.t.toFixed(4), r: +layout.crop.r.toFixed(4), b: +layout.crop.b.toFixed(4) },
-        rect: { x: Math.round(layout.rect.x), y: Math.round(layout.rect.y), w: Math.round(layout.rect.w / 2) * 2, h: Math.round(layout.rect.h / 2) * 2 }
-      };
+      const L = automatico ? null : layoutParaApi();
       const r = await fetch('/api/manage', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-admin-password': ADMIN_PASS }, body: JSON.stringify({ action: 'feed_set_adjustments', post_id: post.id, layout: L, headline: mancheteParaSalvar(), borda_cor: bordaCor, caption_override: legenda.trim() || null }) });
       const d = await r.json();
       if (!d.ok) {
@@ -6180,6 +6188,35 @@ function FeedEnquadramentoEditor({ post, onDone, onClose }) {
     finally { setSalvando(''); }
   };
   const restaurarLegenda = () => setLegenda('');
+
+  // 24/12/2026 — Roberto: "EU QUERO QUE ESTA TELA MOSTRE EXATAMENTE O QUE
+  // VAI PRO AR... QUERO QUE SEJA O ESPELHO PERFEITO, IDENTICO." A
+  // simulação em CSS acima (editável, com as alças de arrastar) continua
+  // existindo pra manipular o enquadramento — mas o resultado de verdade
+  // (mesmo motor sharp/Pango do backend, nunca uma reconstrução em CSS)
+  // agora é gerado em paralelo, com debounce (o Feed é síncrono, dá pra
+  // gerar a cada ajuste sem fila, diferente do Reel), e mostrado ao lado.
+  const [previewReal, setPreviewReal] = useState(t.image_url || '');
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewErro, setPreviewErro] = useState('');
+  const previewTimerRef = useRef(null);
+  const previewReqRef = useRef(0);
+  useEffect(() => {
+    if (!dims || !layout) return;
+    if (previewTimerRef.current) clearTimeout(previewTimerRef.current);
+    const meuId = ++previewReqRef.current;
+    previewTimerRef.current = setTimeout(async () => {
+      setPreviewLoading(true); setPreviewErro('');
+      try {
+        const r = await fetch('/api/manage', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-admin-password': ADMIN_PASS }, body: JSON.stringify({ action: 'feed_preview', post_id: post.id, layout: layoutParaApi(), headline: mancheteParaSalvar(), borda_cor: bordaCor }) });
+        const d = await r.json();
+        if (meuId !== previewReqRef.current) return; // resposta de um ajuste já superado
+        if (d.ok) setPreviewReal(d.preview_url); else setPreviewErro(d.error || 'não foi possível gerar a prévia real');
+      } catch (e) { if (meuId === previewReqRef.current) setPreviewErro('erro de conexão ao gerar prévia'); }
+      finally { if (meuId === previewReqRef.current) setPreviewLoading(false); }
+    }, 700);
+    return () => { if (previewTimerRef.current) clearTimeout(previewTimerRef.current); };
+  }, [layout, manchete, bordaCor, dims, post.id]);
 
   if (!post.imagem) return <div style={{ fontSize: 12, color: 'var(--t3)' }}>Imagem original não disponível para ajustar.</div>;
 
@@ -6266,6 +6303,19 @@ function FeedEnquadramentoEditor({ post, onDone, onClose }) {
               </div>
             );
           })()}
+        </div>
+        <div style={{ width: FW + 2 * P, flexShrink: 0 }}>
+          <div style={{ fontSize: 11, fontWeight: 700, marginBottom: 4, display: 'flex', alignItems: 'center', gap: 6 }}>
+            🪞 Prévia real — exatamente como vai publicar
+            {previewLoading && <span style={{ color: 'var(--t3)', fontWeight: 400 }}>⏳ gerando...</span>}
+          </div>
+          <div style={{ position: 'relative', width: FW + 2 * P, height: FH + 2 * P, background: '#1e1e24', borderRadius: 8, overflow: 'hidden' }}>
+            {previewReal
+              ? <img src={previewReal} style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block', opacity: previewLoading ? 0.55 : 1, transition: 'opacity .15s' }} />
+              : <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#aaa', fontSize: 12, textAlign: 'center', padding: 10 }}>Ajuste algo ao lado pra gerar a prévia real.</div>}
+          </div>
+          {previewErro && <div style={{ fontSize: 11, color: 'var(--red)', marginTop: 4 }}>❌ {previewErro} — a imagem acima pode estar desatualizada.</div>}
+          <div style={{ fontSize: 11, color: 'var(--t3)', marginTop: 4 }}>Gerada pelo mesmo mecanismo que monta a imagem publicada — não é uma simulação. Atualiza sozinha ~1s depois de parar de mexer.</div>
         </div>
         <div style={{ flex: '1 1 220px', minWidth: 200, display: 'flex', flexDirection: 'column', gap: 8, fontSize: 12 }}>
           <div style={{ display: 'flex', gap: 6 }}>
