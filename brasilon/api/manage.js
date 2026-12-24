@@ -90,16 +90,20 @@ const SITE_BASE = "https://www.obrasilon.com.br";
 // existir. ESTADO ATUAL, vigente: ativo 08h-12h BRT, pausa 12h-14h BRT,
 // ativo de novo 14h-19h BRT (corte seco às 19h). Ver api/manage.js (raiz,
 // OVC), atualizado junto no mesmo pedido.
-const IG_AUTO_JANELA_MANHA_INICIO_BRT_MIN = 8 * 60;        // 08:00 BRT — início do bloco da manhã
-const IG_AUTO_JANELA_PAUSA_INICIO_BRT_MIN = 12 * 60;       // 12:00 BRT — pausa de almoço começa
-const IG_AUTO_JANELA_PAUSA_FIM_BRT_MIN = 14 * 60;          // 14:00 BRT — retoma o bloco da tarde
-const IG_AUTO_JANELA_ATIVA_FIM_BRT_MIN = 19 * 60;          // corte seco às 19:00 BRT
+// 24/12/2026 — Roberto: "Programe as automacoes para funcionarem em um
+// novo horario de janelas, ambos, brasilon e ovalorcapital, ligando
+// 08h00 - parando 18hrs, intervalo de publicacao de meia em meia hora."
+// SUBSTITUI a janela anterior (08h-12h/pausa 12h-14h/14h-19h): vira
+// janela ÚNICA, sem pausa de almoço — mesmo formato já usado no OVC
+// desde 01/10/2026 (api/manage.js, raiz). Cobre feed E Reels: esta
+// mesma função é usada pelos dois (ver handleInstagramAutoPublish e o
+// handler de Reels, linha ~1123).
+const IG_AUTO_JANELA_ATIVA_INICIO_BRT_MIN = 8 * 60;   // 08:00 BRT
+const IG_AUTO_JANELA_ATIVA_FIM_BRT_MIN = 18 * 60;     // corte seco às 18:00 BRT, sem pausa
 function _igAutoDentroDaJanelaAtiva() {
   const nowBRT = new Date(Date.now() - 3 * 3600 * 1000);
   const minutosBRT = nowBRT.getUTCHours() * 60 + nowBRT.getUTCMinutes();
-  const manha = minutosBRT >= IG_AUTO_JANELA_MANHA_INICIO_BRT_MIN && minutosBRT < IG_AUTO_JANELA_PAUSA_INICIO_BRT_MIN;
-  const tarde = minutosBRT >= IG_AUTO_JANELA_PAUSA_FIM_BRT_MIN && minutosBRT < IG_AUTO_JANELA_ATIVA_FIM_BRT_MIN;
-  return manha || tarde;
+  return minutosBRT >= IG_AUTO_JANELA_ATIVA_INICIO_BRT_MIN && minutosBRT < IG_AUTO_JANELA_ATIVA_FIM_BRT_MIN;
 }
 function _igAutoDiaBRT() {
   const brt = new Date(Date.now() - 3 * 3600 * 1000);
@@ -208,7 +212,11 @@ async function readInstagramConfig() {
   return {
     // 14/11/2026 — + Interruptor Geral (sistemaGeralLigado()).
     enabled: latest.BON_IG_ENABLED === "on" && (await sistemaGeralLigado()),
-    interval: Math.max(15, Number(latest.BON_IG_INTERVAL || 15)),
+    // 24/12/2026 — mínimo/default subiram de 15→30 (Roberto: "intervalo de
+    // publicacao de meia em meia hora"). Só exibido no admin — o ritmo real
+    // é ditado pelo cron da Vercel (brasilon/vercel.json), não por throttle
+    // de código aqui (diferente do OVC).
+    interval: Math.max(30, Number(latest.BON_IG_INTERVAL || 30)),
     dailyLimit: Math.min(100, Math.max(1, Number(latest.BON_IG_DAILY_LIMIT || 60))),
     categories,
     layoutReady: latest.BON_IG_LAYOUT_READY === "yes",
@@ -929,7 +937,7 @@ async function handleInstagramPublish(req, res, body) {
 // Automático — disparado pelo cron nativo da Vercel (brasilon/vercel.json).
 async function handleInstagramAutoPublish(req, res) {
   if (!_igAutoDentroDaJanelaAtiva()) {
-    return res.status(200).json({ ok: true, skipped: true, reason: "fora_da_janela_ativa_07_12_14_22_brt" });
+    return res.status(200).json({ ok: true, skipped: true, reason: "fora_da_janela_ativa_08_18_brt" });
   }
 
   try {

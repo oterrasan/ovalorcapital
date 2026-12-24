@@ -1309,8 +1309,16 @@ const IG_CRON_SECRET_HASH = "0a03ca4d9bda122e00ca8d5ebcd3f4798dfaabd66f5dbeba00c
 // janela de feed mais larga e sem pausa.
 // Cron em .github/workflows/instagram-auto.yml atualizado junto, no mesmo
 // pedido — sempre manter os dois em sincronia exata.
+// 24/12/2026 — Roberto: "Programe as automacoes para funcionarem em um
+// novo horario de janelas, ambos, brasilon e ovalorcapital, ligando
+// 08h00 - parando 18hrs, intervalo de publicacao de meia em meia hora."
+// Só o fim da janela mudou (17h→18h) — início e ritmo de 30min já eram
+// os vigentes. brasilon/api/manage.js atualizado junto (lá a janela
+// tinha pausa de almoço 12h-14h, removida — virou única, igual aqui).
+// Reels do OVC continuam na janela própria deles (REELS_JANELA_*,
+// 08h-22h, nunca tocada neste pedido — Roberto não mencionou Reels).
 const IG_AUTO_JANELA_ATIVA_INICIO_BRT_MIN = 8 * 60;   // 08:00 BRT
-const IG_AUTO_JANELA_ATIVA_FIM_BRT_MIN = 17 * 60;     // corte seco às 17:00 BRT, sem pausa
+const IG_AUTO_JANELA_ATIVA_FIM_BRT_MIN = 18 * 60;     // corte seco às 18:00 BRT, sem pausa
 function _igAutoDentroDaJanelaAtiva() {
   const nowBRT = new Date(Date.now() - 3 * 3600 * 1000);
   const minutosBRT = nowBRT.getUTCHours() * 60 + nowBRT.getUTCMinutes();
@@ -1348,7 +1356,12 @@ async function _igAutoConfig() {
   // painel reintroduziria o furo pela config, bypassando o Set hardcoded
   // acima. Ver bloqueio equivalente pros Reels em handleReelsAprovar().
   categories = categories.filter((c) => c !== "esportes");
-  const interval = Number(latest.IG_AUTOMATION_INTERVAL || 15);
+  // 24/12/2026 — Roberto: "intervalo de publicacao de meia em meia hora".
+  // Mínimo hardcoded subiu de 15→30 (e o default, pra quando a linha não
+  // existir em config, também) — garante 30min reais mesmo se alguma
+  // config antiga/menor ainda estiver salva, sem precisar reescrever a
+  // tabela `config` diretamente.
+  const interval = Number(latest.IG_AUTOMATION_INTERVAL || 30);
   const dailyLimit = Number(latest.IG_AUTOMATION_DAILY_LIMIT ?? IG_AUTO_LIMITE_DIARIO);
   return {
     // 10/12/2026 — + chave mestra visível (publicacaoAutomaticaLiberada,
@@ -1356,7 +1369,7 @@ async function _igAutoConfig() {
     // explicitamente no admin antes que o feed publique sozinho, mesmo
     // com este toggle "on".
     enabled: latest.IG_AUTOMATION_ENABLED !== "off" && (await sistemaGeralLigado()) && (await publicacaoAutomaticaLiberada()),
-    interval: Number.isFinite(interval) ? Math.max(15, interval) : 15,
+    interval: Number.isFinite(interval) ? Math.max(30, interval) : 30,
     dailyLimit: Number.isFinite(dailyLimit) ? Math.max(0, Math.floor(dailyLimit)) : IG_AUTO_LIMITE_DIARIO,
     categories: new Set(categories),
     lastRun: Number(latest.IG_AUTOMATION_LAST_RUN || 0),
