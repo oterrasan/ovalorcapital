@@ -279,6 +279,7 @@ export default async function handler(req, res) {
     if (action === "aplicar_padrao_coluna") return handleAplicarPadraoColuna(req, res, body);
     if (action === "editar_conteudo") return handleEditarConteudo(req, res, body);
     if (action === "get_post") return handleGetPost(req, res, body);
+    if (action === "listar_pendentes_colunista") return handleListarPendentesColunista(req, res, body);
     if (["aprovar", "rejeitar", "editar_aprovar", "aprovar_lote", "rejeitar_lote"].includes(action)) return handleApprovePortal(res, body);
     if (action === "track_view") return handleTrackView(res, body);
     if (action === "newsletter_subscribe") return handleNewsletterSubscribe(res, body);
@@ -2379,6 +2380,23 @@ async function handleFeedListarPendentes(req, res, body) {
     .filter(p => p.m?.instagram_feed_template?.status === "ready" && !_jaPublicadoOuReservadoNoInstagram({ ig_id: p.ig_id }, p.m))
     .map(p => ({ id: p.id, titulo: p.titulo }));
   return res.status(200).json({ ok: true, count: ids.length, ids });
+}
+
+// 25/12/2026 — listagem de leitura pontual (autenticada igual a qualquer
+// outra ação de admin), pra Roberto conseguir ver/aprovar em lote as
+// matérias de coluna que ficaram pendentes antes do fix de
+// autoColunaDiaria() (colunas automáticas agora publicam direto — essa
+// ação cobre o estoque de pendentes manuais/antigas, inclusive as de
+// colunista submetidas via admin/colunista).
+async function handleListarPendentesColunista(req, res, body) {
+  if (!checkAdmin(req, body)) return res.status(401).json({ ok: false, error: "unauthorized" });
+  const { data, error } = await supabase
+    .from("posts").select("id,titulo,subcategoria,subcategoria_slug,created_at")
+    .eq("publish_method", "colunista").eq("status", "pendente")
+    .order("created_at", { ascending: true })
+    .limit(200);
+  if (error) return res.status(200).json({ ok: false, error: error.message });
+  return res.status(200).json({ ok: true, count: (data || []).length, posts: data || [] });
 }
 
 async function handleFeedRemontar(req, res, body) {
