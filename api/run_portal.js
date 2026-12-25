@@ -3081,6 +3081,58 @@ export default async function handler(req, res) {
     if (String(req.query?.pass || body?.pass || "") !== CRON_TOKEN) return res.status(401).json({ ok: false, error: "unauthorized" });
     return handleComprimirRobosAntigo(req, res);
   }
+  // 25/12/2026 — TEMPORÁRIO, só pra diagnóstico real antes de integrar
+  // geração de imagem via Gemini na coluna diária. Testa modelos
+  // candidatos de verdade, contra generativelanguage.googleapis.com, com
+  // as chaves reais do projeto — nunca devolve a chave nem a imagem em
+  // si (só sucesso/modelo/bytes). Remover depois de confirmado qual
+  // modelo funciona.
+  if (body.action === "diag_testar_modelos_imagem") {
+    if (String(req.query?.pass || body?.pass || "") !== CRON_TOKEN) return res.status(401).json({ ok: false, error: "unauthorized" });
+    const { data: cfgRows } = await supabase.from("config").select("key,value").in("key", ["GEMINI_API_KEY", "GEMINI_API_KEY_2", "GEMINI_API_KEY_3"]);
+    const cfg = {}; (cfgRows || []).forEach(r => { cfg[r.key] = r.value; });
+    const keys = [cfg.GEMINI_API_KEY, cfg.GEMINI_API_KEY_2, cfg.GEMINI_API_KEY_3].filter(Boolean);
+    const modelos = [
+      "gemini-3-pro-image-preview",
+      "gemini-2.5-flash-image",
+      "gemini-2.5-flash-image-preview",
+      "gemini-2.0-flash-preview-image-generation",
+      "gemini-flash-latest"
+    ];
+    const resultados = [];
+    for (const modelo of modelos) {
+      let resultado = { modelo, ok: false };
+      for (const key of keys) {
+        try {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 25000);
+          const res2 = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modelo}:generateContent?key=${key}`, {
+            method: "POST", signal: controller.signal,
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              contents: [{ role: "user", parts: [{ text: "A photorealistic editorial-style image of a modern newsroom desk with a laptop, coffee cup, and newspaper, warm lighting, no text or logos visible." }] }],
+              generationConfig: { responseModalities: ["IMAGE"] }
+            })
+          });
+          clearTimeout(timer);
+          const status = res2.status;
+          let bodyJson = null;
+          try { bodyJson = await res2.json(); } catch (_) {}
+          if (!res2.ok) { resultado = { modelo, ok: false, http_status: status, erro: bodyJson?.error?.message || bodyJson?.error?.status || "sem_detalhe" }; continue; }
+          const parts = bodyJson?.candidates?.[0]?.content?.parts || [];
+          const imgPart = parts.find(p => p.inlineData?.data || p.inline_data?.data);
+          const b64 = imgPart?.inlineData?.data || imgPart?.inline_data?.data;
+          if (b64) { resultado = { modelo, ok: true, http_status: status, bytes_base64: b64.length }; break; }
+          const textPart = parts.find(p => p.text)?.text || null;
+          resultado = { modelo, ok: false, http_status: status, sem_imagem: true, texto_recebido: textPart ? textPart.slice(0, 200) : null, finish_reason: bodyJson?.candidates?.[0]?.finishReason || null };
+        } catch (e) {
+          resultado = { modelo, ok: false, erro: String(e?.message || e) };
+        }
+      }
+      resultados.push(resultado);
+    }
+    return res.status(200).json({ ok: true, chaves_testadas: keys.length, resultados });
+  }
   if (req.method !== "POST" && !isCronTrigger) return res.status(200).json({ status: "ready", message: "Funil editorial OVC ativo, aguardando POST controlado." });
   const override = body.override_pause === "OVC_TESTE_EDITORIAL";
   if (!(await automacaoAtiva())) return res.status(200).json({ status: "pipeline_pausado", message: "AUTOMATION=off. Nenhum conteudo foi gerado.", generated: 0 });

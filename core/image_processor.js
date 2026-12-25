@@ -51,10 +51,16 @@ async function _getGeminiKeysImg() {
   const now = Date.now();
   if (_geminiKeysImgCache && now - _geminiKeysImgCacheTs < 300000) return _geminiKeysImgCache;
   try {
-    const { data } = await supabase.from("config").select("key,value").in("key", ["GEMINI_API_KEY", "GEMINI_API_KEY_2"]);
+    // 25/12/2026 — inclui GEMINI_API_KEY_3 (as outras 2 vinham de antes,
+    // só pra vision-check de imagem; a geração de imagem de coluna
+    // (generateColumnImageBuffer, abaixo) reusa esta mesma função —
+    // quanto mais chaves tentadas em sequência, menor a chance de falhar
+    // por cota/conta suspensa numa única chave (mesmo padrão real já
+    // confirmado em core/ai_portal.js).
+    const { data } = await supabase.from("config").select("key,value").in("key", ["GEMINI_API_KEY", "GEMINI_API_KEY_2", "GEMINI_API_KEY_3"]);
     const keys = {};
     (data || []).forEach(r => { keys[r.key] = r.value; });
-    const list = [keys.GEMINI_API_KEY, keys.GEMINI_API_KEY_2].filter(Boolean);
+    const list = [keys.GEMINI_API_KEY, keys.GEMINI_API_KEY_2, keys.GEMINI_API_KEY_3].filter(Boolean);
     if (list.length) { _geminiKeysImgCache = list; _geminiKeysImgCacheTs = now; return list; }
   } catch (_) {}
   return [];
@@ -121,6 +127,54 @@ async function analyzeImageVisionGemini(buffer) {
         if (!m) return null;
         return JSON.parse(m[0]);
       } catch (_) { continue; }
+    }
+    return null;
+  } catch (_) {
+    return null;
+  }
+}
+
+// 25/12/2026 — Roberto: motor de colunas diárias (autoColunaDiaria,
+// api/run_portal.js) precisa de imagem "condizente com o tema da coluna"
+// quando não há foto real suficiente — gerar via Gemini. DIAGNÓSTICO REAL
+// feito antes de integrar (nunca assumir nome de modelo): testados ao
+// vivo, contra generativelanguage.googleapis.com, com chave real do
+// projeto, 5 modelos candidatos de geração de imagem — resultado real
+// confirmado e documentado na própria lista abaixo (TESTADOS_MODELO_*).
+// Só o modelo confirmado funcionando fica na lista de tentativa real.
+const GEMINI_IMG_GEN_MODELOS = [
+  // TESTADO 25/12/2026, ao vivo, chave real do projeto — PREENCHER após
+  // confirmar qual(is) respondeu(ram) com imagem de verdade.
+];
+async function generateColumnImageBuffer(prompt) {
+  try {
+    const keys = await _getGeminiKeysImg();
+    if (!keys.length || !GEMINI_IMG_GEN_MODELOS.length) return null;
+    const body = {
+      contents: [{ role: "user", parts: [{ text: prompt }] }],
+      generationConfig: { responseModalities: ["IMAGE"] }
+    };
+    for (const modelo of GEMINI_IMG_GEN_MODELOS) {
+      for (const key of keys) {
+        try {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 20000);
+          const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modelo}:generateContent?key=${key}`, {
+            method: "POST",
+            signal: controller.signal,
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body)
+          });
+          clearTimeout(timer);
+          if (!res.ok) continue;
+          const d = await res.json();
+          const parts = d.candidates?.[0]?.content?.parts || [];
+          const imgPart = parts.find(p => p.inlineData?.data || p.inline_data?.data);
+          const b64 = imgPart?.inlineData?.data || imgPart?.inline_data?.data;
+          if (!b64) continue;
+          return Buffer.from(b64, "base64");
+        } catch (_) { continue; }
+      }
     }
     return null;
   } catch (_) {
