@@ -2925,7 +2925,11 @@ function wrapColunaConteudoAuto(conteudo, slug) {
 // fonte usada pelas últimas colunas dessa persona (se não houver nada
 // novo, cai na mais recente mesmo assim; nunca trava o motor por isso).
 async function buscarFonteColunaAuto(categorias, excluirIds) {
-  let q = supabase.from("posts").select("id,titulo,conteudo")
+  // 25/12/2026 — `imagem` adicionada ao select: Roberto pediu que a
+  // coluna diária saia com foto real ("capturar uma imagem"), reaproveitando
+  // a imagem da própria matéria-fonte (sempre existe, por Regra Sagrada do
+  // projeto). Ver uso em autoColunaDiaria().
+  let q = supabase.from("posts").select("id,titulo,conteudo,imagem")
     .eq("status", "publicado")
     .order("published_at", { ascending: false })
     .limit(10);
@@ -2980,11 +2984,23 @@ async function autoColunaDiaria(req, res) {
       }
       if (erroColuna) throw erroColuna;
       const hash = crypto.createHash("md5").update(slug + "_" + fonte.id + "_" + Date.now()).digest("hex");
+      // 25/12/2026 — Roberto: "precisa funcionar como linha de producao...
+      // publicacoes automaticas no portal e no instagram". Imagem real
+      // (reprocessa a foto da própria matéria-fonte do OVC, que por Regra
+      // Sagrada sempre tem uma — geração via Gemini testada ao vivo e
+      // descartada, ver comentário em core/image_processor.js) + publicação
+      // direta (status:publicado), em vez de ficar pendente pra sempre.
+      let imagemFinal = null;
+      try {
+        imagemFinal = await processAndSaveImage(fonte.imagem, hash.slice(0, 12), Date.now(), {}) || fonte.imagem || null;
+      } catch (_) {
+        imagemFinal = fonte.imagem || null;
+      }
       const post = {
         titulo: stripTitle(titulo), conteudo: wrapColunaConteudoAuto(corpo, slug),
-        comentario_fixado: "", imagem: null, hash,
-        status: "pendente", approved: false, publish_method: "colunista",
-        published_at: null, user_tags: JSON.stringify(["colunistas"]),
+        comentario_fixado: "", imagem: imagemFinal, hash,
+        status: "publicado", approved: true, publish_method: "colunista",
+        published_at: new Date().toISOString(), user_tags: JSON.stringify(["colunistas"]),
         subcategoria: persona.nome, subcategoria_slug: slug,
         collaborators: "[]", metrics: { coluna_fonte_post_id: fonte.id, coluna_auto: true },
         priority: 1, retry_count: 0, max_retries: 3
@@ -3080,58 +3096,6 @@ export default async function handler(req, res) {
   if (body.action === "comprimir_robos_antigo") {
     if (String(req.query?.pass || body?.pass || "") !== CRON_TOKEN) return res.status(401).json({ ok: false, error: "unauthorized" });
     return handleComprimirRobosAntigo(req, res);
-  }
-  // 25/12/2026 — TEMPORÁRIO, só pra diagnóstico real antes de integrar
-  // geração de imagem via Gemini na coluna diária. Testa modelos
-  // candidatos de verdade, contra generativelanguage.googleapis.com, com
-  // as chaves reais do projeto — nunca devolve a chave nem a imagem em
-  // si (só sucesso/modelo/bytes). Remover depois de confirmado qual
-  // modelo funciona.
-  if (body.action === "diag_testar_modelos_imagem") {
-    if (String(req.query?.pass || body?.pass || "") !== CRON_TOKEN) return res.status(401).json({ ok: false, error: "unauthorized" });
-    const { data: cfgRows } = await supabase.from("config").select("key,value").in("key", ["GEMINI_API_KEY", "GEMINI_API_KEY_2", "GEMINI_API_KEY_3"]);
-    const cfg = {}; (cfgRows || []).forEach(r => { cfg[r.key] = r.value; });
-    const keys = [cfg.GEMINI_API_KEY, cfg.GEMINI_API_KEY_2, cfg.GEMINI_API_KEY_3].filter(Boolean);
-    const modelos = [
-      "gemini-3-pro-image-preview",
-      "gemini-2.5-flash-image",
-      "gemini-2.5-flash-image-preview",
-      "gemini-2.0-flash-preview-image-generation",
-      "gemini-flash-latest"
-    ];
-    const resultados = [];
-    for (const modelo of modelos) {
-      let resultado = { modelo, ok: false };
-      for (const key of keys) {
-        try {
-          const controller = new AbortController();
-          const timer = setTimeout(() => controller.abort(), 25000);
-          const res2 = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modelo}:generateContent?key=${key}`, {
-            method: "POST", signal: controller.signal,
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              contents: [{ role: "user", parts: [{ text: "A photorealistic editorial-style image of a modern newsroom desk with a laptop, coffee cup, and newspaper, warm lighting, no text or logos visible." }] }],
-              generationConfig: { responseModalities: ["IMAGE"] }
-            })
-          });
-          clearTimeout(timer);
-          const status = res2.status;
-          let bodyJson = null;
-          try { bodyJson = await res2.json(); } catch (_) {}
-          if (!res2.ok) { resultado = { modelo, ok: false, http_status: status, erro: bodyJson?.error?.message || bodyJson?.error?.status || "sem_detalhe" }; continue; }
-          const parts = bodyJson?.candidates?.[0]?.content?.parts || [];
-          const imgPart = parts.find(p => p.inlineData?.data || p.inline_data?.data);
-          const b64 = imgPart?.inlineData?.data || imgPart?.inline_data?.data;
-          if (b64) { resultado = { modelo, ok: true, http_status: status, bytes_base64: b64.length }; break; }
-          const textPart = parts.find(p => p.text)?.text || null;
-          resultado = { modelo, ok: false, http_status: status, sem_imagem: true, texto_recebido: textPart ? textPart.slice(0, 200) : null, finish_reason: bodyJson?.candidates?.[0]?.finishReason || null };
-        } catch (e) {
-          resultado = { modelo, ok: false, erro: String(e?.message || e) };
-        }
-      }
-      resultados.push(resultado);
-    }
-    return res.status(200).json({ ok: true, chaves_testadas: keys.length, resultados });
   }
   if (req.method !== "POST" && !isCronTrigger) return res.status(200).json({ status: "ready", message: "Funil editorial OVC ativo, aguardando POST controlado." });
   const override = body.override_pause === "OVC_TESTE_EDITORIAL";

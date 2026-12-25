@@ -2202,8 +2202,17 @@ async function _igAutoProcessAccount(account, candidatos, settings, agoraMs) {
     }
     const tags = Array.isArray(p.user_tags) ? p.user_tags : parseJsonMaybe(p.user_tags, []);
     const categoria = String(tags[0] || "").trim().toLowerCase();
-    if (!settings.categories.has(categoria)) return false;
     const metrics = parseJsonMaybe(p.metrics, {});
+    // 25/12/2026 — Roberto: colunas do motor automático diário
+    // (autoColunaDiaria, api/run_portal.js — metrics.coluna_auto:true) também
+    // precisam ir pro Instagram ("linha de produção... portal e instagram").
+    // Exceção estreita, SÓ pra essas: a fonte de cada persona já é restrita a
+    // categorias institucionais/econômicas (nunca esporte/fofoca/novela), que
+    // foi exatamente a preocupação de Roberto em 12/11/2026 ao tirar
+    // "colunistas" do Set geral — coluna MANUAL continua de fora do feed
+    // automático, só a automática entra.
+    const colunaAutoElegivel = categoria === "colunistas" && metrics?.coluna_auto === true;
+    if (!settings.categories.has(categoria) && !colunaAutoElegivel) return false;
     if (_jaPublicadoOuReservadoNoInstagram(p, metrics)) return false;
     if (titulosJaPublicados.has(_igAutoTitleKey(p.titulo))) return false;
     // 30/11/2026 — já tem item de aprovação do feed (pronto, aprovado ou com
