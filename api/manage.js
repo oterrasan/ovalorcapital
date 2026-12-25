@@ -4,6 +4,7 @@ import { readFileSync } from "fs";
 import { join } from "path";
 import { detectPublicationLocation } from "../core/instagram_location.js";
 import { rewritePortal, rewriteColuna, gerarCartaoIronicoInstagram, callIA } from "../core/ai_portal.js";
+import { processAndSaveImage } from "../core/image_processor.js";
 import { mirrorPostToBrasilOn, classificarParaBrasilOn } from "../core/brasilonMirror.js";
 import { normalizeCollabPolicy, shouldAutoAcceptCollab, normalizeInstagramUsername } from "../core/instagram_collab_policy.js";
 import { deleteVideoFromStorage } from "../core/storage.js";
@@ -280,6 +281,7 @@ export default async function handler(req, res) {
     if (action === "editar_conteudo") return handleEditarConteudo(req, res, body);
     if (action === "get_post") return handleGetPost(req, res, body);
     if (action === "listar_pendentes_colunista") return handleListarPendentesColunista(req, res, body);
+    if (action === "reprocessar_imagem_coluna") return handleReprocessarImagemColuna(req, res, body);
     if (["aprovar", "rejeitar", "editar_aprovar", "aprovar_lote", "rejeitar_lote"].includes(action)) return handleApprovePortal(res, body);
     if (action === "track_view") return handleTrackView(res, body);
     if (action === "newsletter_subscribe") return handleNewsletterSubscribe(res, body);
@@ -4966,10 +4968,56 @@ async function handleGetPost(req, res, body) {
   if (!checkAdmin(req, body)) return res.status(401).json({ ok: false, error: "unauthorized" });
   const id = String(body?.id || req.query?.id || "");
   if (!id) return res.status(400).json({ ok: false, error: "missing_params" });
-  const { data, error } = await supabase.from("posts").select("id,titulo,conteudo,subcategoria_slug,status,imagem,comentario_fixado").eq("id", id).maybeSingle();
+  const { data, error } = await supabase.from("posts").select("id,titulo,conteudo,subcategoria_slug,status,imagem,comentario_fixado,metrics").eq("id", id).maybeSingle();
   if (error) return res.status(500).json({ ok: false, error: error.message });
   if (!data) return res.status(404).json({ ok: false, error: "not_found" });
   return res.status(200).json({ ok: true, post: data });
+}
+
+// 25/12/2026 — 🔴 erro real meu, corrigido: as 10 colunas aprovadas em
+// lote (aprovar_lote) tinham sido GERADAS pelo motor ANTIGO de
+// autoColunaDiaria() (antes do fix do mesmo dia), com imagem:null
+// hardcoded — aprovar_lote só muda status/approved/published_at, nunca
+// tocou no campo imagem, então foram ao ar sem foto real (o frontend caiu
+// no logo genérico). Roberto: "REMOVA E DESPULIQUE TUDO QUE VOCE
+// PUBLICOU DESSAS COLUNAS COM ESSA IMAGEM RIDICULA" — já despublicado
+// (rejeitar_lote). Esta ação reprocessa de verdade, usando a MESMA lógica
+// que o motor corrigido usa pra coluna NOVA: busca a matéria-fonte real
+// via metrics.coluna_fonte_post_id, pega a imagem dela, reprocessa via
+// processAndSaveImage — NUNCA muda status (continua como estava; revisar
+// visualmente a URL devolvida antes de reaprovar via aprovar_lote).
+async function handleReprocessarImagemColuna(req, res, body) {
+  if (!checkAdmin(req, body)) return res.status(401).json({ ok: false, error: "unauthorized" });
+  const ids = Array.isArray(body?.ids) ? body.ids : (body?.id ? [body.id] : []);
+  if (!ids.length) return res.status(400).json({ ok: false, error: "missing_params" });
+  const resultados = [];
+  for (const id of ids) {
+    try {
+      const { data: post, error: errPost } = await supabase.from("posts")
+        .select("id,titulo,publish_method,metrics").eq("id", id).maybeSingle();
+      if (errPost || !post) { resultados.push({ id, ok: false, error: "post_not_found" }); continue; }
+      if (post.publish_method !== "colunista") { resultados.push({ id, ok: false, error: "nao_e_coluna" }); continue; }
+      const metrics = typeof post.metrics === "string" ? JSON.parse(post.metrics || "{}") : (post.metrics || {});
+      const fonteId = metrics?.coluna_fonte_post_id;
+      if (!fonteId) { resultados.push({ id, ok: false, error: "sem_coluna_fonte_post_id" }); continue; }
+      const { data: fonte, error: errFonte } = await supabase.from("posts")
+        .select("id,imagem").eq("id", fonteId).maybeSingle();
+      if (errFonte || !fonte?.imagem) { resultados.push({ id, ok: false, error: "fonte_sem_imagem" }); continue; }
+      const hash = crypto.createHash("md5").update(id + "_coluna_reproc").digest("hex").slice(0, 12);
+      let imagemFinal = null;
+      try {
+        imagemFinal = await processAndSaveImage(fonte.imagem, hash, Date.now(), {}) || fonte.imagem;
+      } catch (_) {
+        imagemFinal = fonte.imagem;
+      }
+      const { error: errUpdate } = await supabase.from("posts").update({ imagem: imagemFinal, updated_at: new Date().toISOString() }).eq("id", id);
+      if (errUpdate) { resultados.push({ id, ok: false, error: errUpdate.message }); continue; }
+      resultados.push({ id, ok: true, titulo: post.titulo, imagem: imagemFinal });
+    } catch (e) {
+      resultados.push({ id, ok: false, error: e?.message || String(e) });
+    }
+  }
+  return res.status(200).json({ ok: true, resultados });
 }
 
 // 31/08/2026 — NOVO. "Editor de Colunas" (aba EditorColunas do admin) chamava
