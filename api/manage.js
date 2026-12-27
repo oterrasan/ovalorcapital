@@ -5030,24 +5030,42 @@ async function handleAplicarPadraoColuna(req, res, body) {
 // 27/12/2026 — Roberto: "e se tiver erro, o sistema deve arrumar". Corrige em
 // lote todo post de colunista (publicado ou pendente) sem frase fixada
 // própria, ou com uma contaminada pelo bug original (começando com "COLUNA "
-// — sinal de que algum caminho antigo gravou o cabeçalho junto). Busca TODO
-// post de colunista e filtra em JS (não via `.or("comentario_fixado.eq.")`
-// do PostgREST — achado real: esse filtro NÃO casa valor vazio de forma
-// confiável, 1ª rodada corrigiu 22 posts mas deixou passar pelo menos 1 que
-// seguia com comentario_fixado="" na hora — filtrar em memória garante que
-// nenhum candidato escapa por um detalhe de sintaxe do PostgREST). Remove
-// primeiro o cabeçalho/rodapé de coluna já gravado
-// (removerCabecalhoRodapeColunaAntigo) antes de gerar o resumo, pra nunca
-// repetir a contaminação. Nunca toca em conteudo/status/approved — só o
-// campo comentario_fixado.
+// — sinal de que algum caminho antigo gravou o cabeçalho junto). Filtra em
+// JS (não via `.or("comentario_fixado.eq.")` do PostgREST — achado real:
+// esse filtro NÃO casa valor vazio de forma confiável, 1ª rodada corrigiu
+// 22 posts mas deixou passar pelo menos 1 que seguia com
+// comentario_fixado="" na hora). Remove primeiro o cabeçalho/rodapé de
+// coluna já gravado (removerCabecalhoRodapeColunaAntigo) antes de gerar o
+// resumo, pra nunca repetir a contaminação. Nunca toca em
+// conteudo/status/approved — só o campo comentario_fixado.
+//
+// 27/12/2026 (2ª correção, mesmo dia) — achado real nº 2: o post da Simone
+// Benvindo (o reportado originalmente) tinha publish_method="portal", não
+// "colunista" — foi publicado por um caminho diferente do
+// handleSubmitColunistaPost/handleAdminColunistaPost, mas é visivelmente
+// uma coluna (subcategoria_slug="simone-benvindo", conteúdo com o
+// cabeçalho "COLUNA..."). Filtrar só por publish_method deixa escapar
+// esses casos. Agora busca por publish_method='colunista' OU
+// subcategoria_slug em ALLOWED_COLUNISTAS_SLUGS (o sinal real de "isto é
+// uma coluna", usado em todo o resto do sistema) — 2 queries separadas,
+// mescladas e sem duplicata, em vez de 1 só com `.or()`+`.in()` combinado
+// (sintaxe de filtro combinado do PostgREST é frágil, ver achado nº 1).
 async function handleCorrigirComentarioFixadoColunas(req, res, body) {
   if (!checkAdmin(req, body)) return res.status(401).json({ ok: false, error: "unauthorized" });
-  const { data, error } = await supabase.from("posts")
-    .select("id,conteudo,comentario_fixado")
-    .eq("publish_method", "colunista")
-    .limit(500);
-  if (error) return res.status(500).json({ ok: false, error: error.message });
-  const todos = data || [];
+  const cols = "id,conteudo,comentario_fixado";
+  const [porMetodo, porSlug] = await Promise.all([
+    supabase.from("posts").select(cols).eq("publish_method", "colunista").limit(500),
+    supabase.from("posts").select(cols).in("subcategoria_slug", ALLOWED_COLUNISTAS_SLUGS).limit(500),
+  ]);
+  if (porMetodo.error) return res.status(500).json({ ok: false, error: porMetodo.error.message });
+  if (porSlug.error) return res.status(500).json({ ok: false, error: porSlug.error.message });
+  const vistos = new Set();
+  const todos = [];
+  for (const post of [...(porMetodo.data || []), ...(porSlug.data || [])]) {
+    if (vistos.has(post.id)) continue;
+    vistos.add(post.id);
+    todos.push(post);
+  }
   const candidatos = todos.filter(post => {
     const cf = String(post.comentario_fixado || "").trim();
     return !cf || /^COLUNA\b/i.test(cf);
