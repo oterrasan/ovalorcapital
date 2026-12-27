@@ -161,7 +161,7 @@ function panelFetch(path,options={}) {
 }
 async function panelRequest(action,data={}){
   const response=await panelFetch('/api/manage?action=panel_'+action,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
-  if(!response.ok)throw new Error(response.status===401?'Entre novamente.':'Não foi possível confirmar a sessão.');
+  if(!response.ok)throw new Error(response.status===401?(action==='login'?'Senha incorreta.':'Entre novamente.'):'Não foi possível confirmar a sessão.');
   return response.json();
 }
 async function ensureSbClient(pass,remember=false){
@@ -172,13 +172,9 @@ async function ensureSbClient(pass,remember=false){
   sb=supabase.createClient(SUPABASE_URL,SB_KEY);
   ADMIN_PASS=PANEL_MARKER;
 }
-function previousPanelLogin(){
-  try{return localStorage.getItem('ovc_auth')||''}catch{return ''}
-}
 function clearPreviousLogin(){
   try{localStorage.removeItem('ovc_auth')}catch{}
 }
-const _sha256 = async m => { const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(m)); return Array.from(new Uint8Array(b)).map(x=>x.toString(16).padStart(2,'0')).join(''); };
 
 // 31/08/2026 — BUG CRÍTICO CORRIGIDO: o Supabase retorna created_at/published_at/
 // updated_at SEM sufixo de fuso (ex: "2026-08-31T02:48:44.453173", sem "Z"). O
@@ -291,8 +287,6 @@ function Login({ onLogin }) {
     if(pending||!pass)return;
     setPending(true);setErr('');
     try{
-      const hash=await _sha256(pass+'ovc_salt_2026');
-      if(hash!==ADMIN_PASS_HASH)throw Error('Senha incorreta');
       await onLogin(pass,remember);
     }catch(e){setErr(e.message||'Falha ao entrar.');setPending(false)}
   };
@@ -6857,10 +6851,8 @@ function App() {
   useEffect(()=>{
     let active=true;
     (async()=>{
-      const previous=previousPanelLogin();
       try{
-        if(previous&&await _sha256(previous+'ovc_salt_2026')===ADMIN_PASS_HASH)await ensureSbClient(previous,true);
-        else await ensureSbClient();
+        await ensureSbClient();
         if(active)setAuth(true);
       }catch(_){if(active)setAuth(false)}
       finally{clearPreviousLogin()}
