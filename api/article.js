@@ -244,7 +244,13 @@ export default async function handler(req, res) {
     const image = safeImage(row.imagem);
     const rawImg = String(row.imagem || "").trim();
     const displayImage = rawImg && !rawImg.includes(OLD_SUPABASE_REF) ? rawImg : "";
-    const description = clean(row.comentario_fixado || stripHtml(row.conteudo || "").slice(0, 220));
+    // 27/12/2026 — mesma causa raiz do fix de subtitulo/og tags acima: sem
+    // comentario_fixado próprio, este fallback cortava os 220 chars crus do
+    // conteúdo, incluindo o cabeçalho "COLUNA Nome/@handle/data" das colunas
+    // — removido antes de cortar, por segurança (posts novos já saem com
+    // comentario_fixado real via gerarResumoAutomatico em api/manage.js).
+    const conteudoParaDescricao = catPath === "colunistas" ? removerCabecalhoColunaParaDescricao(row.conteudo || "") : (row.conteudo || "");
+    const description = clean(row.comentario_fixado || stripHtml(conteudoParaDescricao).slice(0, 220));
     const slugClean = slugify(title);
     const canonical = `${BASE}/${catPath}/${slugClean}-${id8}/`;
 
@@ -615,6 +621,22 @@ function clean(value) {
 
 function stripHtml(value) {
   return String(value || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+}
+
+function removerCabecalhoColunaParaDescricao(conteudo) {
+  let t = String(conteudo || "").trim();
+  const headerBlockRe = /^<p[^>]*>([\s\S]*?)<\/p>\s*/i;
+  for (let i = 0; i < 4; i++) {
+    const m = t.match(headerBlockRe);
+    if (!m) break;
+    const inner = m[1].replace(/<[^>]+>/g, "").trim();
+    const pareceTitulo = /\bCOLUNA\b/i.test(inner);
+    const pareceLinhaDeHandle = /^@[\w.]+(\s*·\s*@[\w.]+)?$/.test(inner);
+    const pareceLinhaDeData = /^\d{1,2}\s+de\s+\p{L}+\s+de\s+\d{4}$/iu.test(inner);
+    if (!pareceTitulo && !pareceLinhaDeHandle && !pareceLinhaDeData) break;
+    t = t.slice(m[0].length);
+  }
+  return t.trim();
 }
 
 function slugify(value) {
