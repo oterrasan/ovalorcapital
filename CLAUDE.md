@@ -12654,3 +12654,93 @@ Como a correção de template só se aplica a imagens *renderizadas de novo* (o 
 1. **Bug `instagram_source_image_invalid`** (imagem de origem em base64 em vez de URL http(s)) — identificado, não corrigido. Afeta pelo menos 2 posts conhecidos desta sessão; provavelmente mais na fila geral. Fix provável: em `prepareInstagramImage()` (`core/instagram_image.js`), ou fazer upload do base64 pro Supabase Storage e usar a URL resultante, ou resolver a imagem original antes de chegar nesse ponto.
 2. **Revisão do tom editorial das legendas e manchetes do Instagram** — Roberto pediu ("está na hora de rever o tom das publicações") mas não deu escopo específico ainda; não iniciado.
 3. **Verificar visualmente em produção** o novo template em pelo menos 1-2 posts remontados (ex.: abrir o admin > Fila do Feed e comparar preview vs. o que seria publicado) — esta sessão validou via CI/deploy mas não com captura visual real pós-remontagem.
+
+---
+
+### Sessão 25/12/2026 — MOTOR DE COLUNAS DIÁRIAS VIRA "LINHA DE PRODUÇÃO" (publica direto + imagem real) + 🔴 INCIDENTE REAL: LOGO GENÉRICO NO AR + CORREÇÃO COMPLETA
+
+#### Contexto — pedido original de Roberto
+
+Com print do admin (10 colunas pendentes de Beta Ferreira, Adriana Ferreira, Michele Froiz e Coluna OVC, todas "Sem vídeo"/"Não saiu" no Instagram):
+
+> *"essas publicacoes precisam ser automaticas no portal e no instagram..... ou seja, isso precisa funcionar como linha de producao. devidamente escritas, com linguagem diferenciada, estilo colunista mesmo, cada uma com um jeitinho especifico e o sistema deve ser capaz de capturar uma imagem ou usar o gemini para gerar uma imagem condizente com o tema da coluna."*
+
+#### 1) Investigação real de geração de imagem via Gemini — testada ao vivo, descartada (free tier = 0)
+
+Antes de escrever qualquer código de produção, criado um diagnóstico temporário (`diag_testar_modelos_imagem` em `api/run_portal.js`, removido depois) que testou 5 nomes de modelo candidatos direto contra `generativelanguage.googleapis.com`, com as 3 chaves reais do projeto. **Resultado real**: `gemini-3-pro-image` e `gemini-2.5-flash-preview-image` são os 2 nomes reais (confirmados pelo próprio texto do erro), mas **ambos retornam "Quota exceeded... limit: 0" no free tier** — não é rate-limit passageiro, é exigência de billing habilitado na conta Google. Os outros 2 nomes testados deram 404 (não existem).
+
+**Decisão**: NÃO implementado — contraria a regra permanente de Roberto neste projeto ("SOLUCOES FREE SEMPRE E SEMPRE"). Documentado em comentário no código (`core/image_processor.js`, logo acima de `buildWatermark()`) pra revisitar se ele habilitar billing um dia. A imagem da coluna usa só o caminho real e grátis: a foto da própria matéria-fonte do OVC.
+
+#### 2) Fix real — `autoColunaDiaria()` publica direto + imagem real (PR #1102, commit `3aab46e`)
+
+`api/run_portal.js`:
+- `buscarFonteColunaAuto()` — `.select("id,titulo,conteudo")` ganhou `imagem` (a foto real da matéria-fonte, que por Regra Sagrada do projeto sempre existe).
+- `autoColunaDiaria()` — antes salvava `imagem:null, status:"pendente", approved:false, published_at:null` SEMPRE. Agora: `imagemFinal = await processAndSaveImage(fonte.imagem, hash.slice(0,12), Date.now(), {}) || fonte.imagem || null` (2 níveis de fallback — nunca "some" uma imagem) e `status:"publicado", approved:true, published_at:new Date().toISOString()`.
+
+`api/manage.js` — `IG_AUTO_CATEGORIAS` (o Set que decide quais categorias entram no feed automático do Instagram, que desde 12/11/2026 **excluía deliberadamente** "colunistas" — Roberto, na época: "nao quero conteudos... colunistas (formato, não assunto — cobre qualquer tema)") ganhou uma **exceção estreita**, não uma reversão geral: dentro de `elegivel()`, `const colunaAutoElegivel = categoria === "colunistas" && metrics?.coluna_auto === true; if (!settings.categories.has(categoria) && !colunaAutoElegivel) return false;`. Só a coluna **gerada pelo motor automático** (que só puxa fonte institucional/econômica por persona) é liberada — coluna manual continua de fora, preservando a intenção original de 12/11.
+
+`core/image_processor.js` — `_getGeminiKeysImg()` ganhou leitura de `GEMINI_API_KEY_3` (melhoria real mantida mesmo sem a geração de imagem, beneficia o vision-check já existente).
+
+Testado antes do commit: lógica de elegibilidade isolada em Node (4 casos: coluna automática → true; coluna manual → false; esportes → false; política → true, inalterada). `node --check` nos 3 arquivos. Regra Zero-A confirmada (10 arquivos em `api/`).
+
+Deploy confirmado com sucesso. Teste real em produção (`{"tipo":"coluna_auto"}` — note: o dispatch correto é `body.tipo`, não `body.action`; confundir os dois faz a chamada cair no pipeline geral "materias" por engano, como de fato aconteceu numa 1ª tentativa de verificação desta sessão) retornou `"pausado_madrugada"` — esperado, o motor só roda 06h-17h BRT (pausa noturna já existente, inalterada).
+
+#### 3) Aprovação em lote das 10 colunas antigas (PR #1103, commit `297ebda`)
+
+Não existia nenhum jeito de listar matérias com `publish_method='colunista' AND status='pendente'` sem logar individualmente como cada colunista. Nova ação `listar_pendentes_colunista` (GET/POST, `checkAdmin`, só leitura: `id,titulo,subcategoria,subcategoria_slug,created_at`). Buscados os 10 ids reais, aprovados via `aprovar_lote` (ação já existente, sem mudança nela).
+
+#### 🔴🔴🔴 4) INCIDENTE REAL — as 10 foram ao ar com o LOGO GENÉRICO no lugar da foto
+
+Roberto, com print real da home (bloco "VIDA & TRIBUNA"/"COLUNISTAS"): *"voce acha que isso é uma coisa decente? serio mesmo? minha vontade é dar um murro na tela... que LIXO DE IMAGEM É ESSA SEU FIKLHO DA PUTA"*.
+
+**Causa raiz real, confirmada com dado real (`get_post` na matéria real, `imagem: null`)**: as 10 colunas tinham sido **geradas pelo motor ANTIGO** (antes do fix do item 2, no mesmo dia) — sempre salvavam `imagem:null`. `aprovar_lote` (usado no item 3) só muda `status/approved/published_at` — **nunca toca no campo `imagem`**. Erro meu: aprovei em lote sem checar se o campo imagem de fato tinha algo real antes de publicar.
+
+Roberto, imediatamente: *"REMOVA E DESPULIQUE TUDO QUE VOCE PUBLICOU DESSAS COLUNAS COM ESSA IMAGEM RIDICULA"* — despublicadas na hora via `rejeitar_lote` (as 10 ids), confirmado `status:"rejeitado"` em todas.
+
+**Fix real (PR #1104, commit `89c305f`)** — nova ação `reprocessar_imagem_coluna` (`api/manage.js`, import novo de `processAndSaveImage` de `core/image_processor.js`): reaproveita a MESMA lógica do motor corrigido — busca a matéria-fonte via `metrics.coluna_fonte_post_id` (salvo em todo post de coluna desde a criação do motor em 22/12/2026), pega a imagem real dela, reprocessa, grava só o campo `imagem` — **nunca muda status sozinha**. `handleGetPost` ganhou `metrics` no select (não tinha, necessário pra essa investigação).
+
+**Verificação visual real antes de reaprovar** (não repetido o erro de "deveria funcionar"): baixadas 2 amostras das 10 imagens reprocessadas, inspecionadas de verdade — uma batendo com o tema (fronteira Nigéria/Níger), outra sendo um still de vídeo real (não mais o logo). Confirmado visualmente, ENTÃO reaprovado.
+
+**O Auto Mode classifier bloqueou a 1ª tentativa de reaprovar em lote** ("Destructive or Unwanted Actions") — correto, dado o incidente recente; reportado a Roberto com as 2 imagens de amostra anexadas, pedindo confirmação explícita antes de publicar de novo. Roberto respondeu autorizando o comando exato (permissão escopada a essa chamada específica). Reaprovadas as 10, reconfirmado post a post: `status:"publicado"` + imagem real em todas as 10 (nenhuma mais com o logo).
+
+#### 🚨🚨🚨 LIÇÃO REGISTRADA — nunca mais repetir
+
+```
+❌ aprovar_lote NUNCA toca no campo `imagem` — só muda status/approved/
+   published_at. Aprovar em lote um post de coluna (ou qualquer post)
+   sem antes CONFIRMAR que o campo imagem tem uma URL real é publicar
+   às cegas — exatamente o que causou este incidente.
+❌ Ao corrigir qualquer motor de geração de conteúdo, o fix NUNCA
+   retroage sozinho em posts já existentes (criados pelo código antigo)
+   — se há backlog gerado pela versão anterior, ele precisa de
+   reprocessamento explícito, nunca assumir que "o fix já resolveu tudo".
+✅ Antes de reaprovar em lote um conjunto de posts que já falhou uma vez,
+   SEMPRE baixar e inspecionar visualmente pelo menos 1-2 amostras reais
+   (Read tool renderiza imagem) — nunca confiar só no "a chamada retornou
+   ok:true" como prova de que o conteúdo está correto.
+```
+
+#### Estado de `api/` — 10 ARQUIVOS ✅ (inalterado — PRs #1102/#1103/#1104 só editaram `api/manage.js`, `api/run_portal.js`, `core/image_processor.js`)
+
+```
+article.js  category.js  ig-handler.js  institutional.js  landing.js
+live.js     manage.js    portal-posts.js  run_portal.js    sitemap.js
+```
+
+### ✅ CONFIRMADO NESTA SESSÃO (25/12/2026)
+
+| Sistema | Status |
+|---|---|
+| **Motor de colunas diárias publica direto no portal** (nunca mais fica pendente) | ✅ EM PRODUÇÃO (PR #1102) |
+| **Imagem real na coluna automática** (foto da matéria-fonte, reprocessada) | ✅ EM PRODUÇÃO (PR #1102) |
+| **Coluna automática elegível pro feed automático do Instagram** (coluna manual continua de fora) | ✅ EM PRODUÇÃO (PR #1102) |
+| **Geração de imagem via Gemini — testada ao vivo e descartada** (exige billing, contraria regra "sempre grátis") | ⚠️ NÃO IMPLEMENTADA, de propósito — documentada em comentário pra revisitar se billing for habilitado um dia |
+| **Ação `listar_pendentes_colunista`** (admin, leitura) | ✅ EM PRODUÇÃO (PR #1103) |
+| **🔴 Incidente real: 10 colunas publicadas com logo genérico (imagem:null do motor antigo)** — despublicado na hora, causa raiz identificada | ✅ RESOLVIDO |
+| **Ação `reprocessar_imagem_coluna`** — reprocessa foto real via `metrics.coluna_fonte_post_id` | ✅ EM PRODUÇÃO (PR #1104) |
+| **10 colunas reaprovadas com imagem real, confirmado post a post** | ✅ CONFIRMADO — `status:publicado` + imagem real nas 10 |
+
+#### 🔧 Pendências para a próxima sessão
+
+1. **Confirmar com Roberto, no próximo ciclo real (06h-17h BRT)**, que o motor automático gera coluna nova já publicada direto, com imagem real, e que ela aparece elegível no feed do Instagram — nunca observado rodando um ciclo completo desde o fix.
+2. Demais pendências de sessões anteriores seguem válidas (ver listas das entradas acima — Valor Econômico PR #1027, bug `instagram_source_image_invalid`, revisão de tom editorial do Instagram, decisão sobre os 21 posts de Economia despublicados em sessão anterior, follow-ups de performance do `/api/manage` genérico e dos widgets Interruptor).
