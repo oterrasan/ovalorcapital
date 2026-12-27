@@ -5089,7 +5089,7 @@ async function handleGetPost(req, res, body) {
   if (!checkAdmin(req, body)) return res.status(401).json({ ok: false, error: "unauthorized" });
   const id = String(body?.id || req.query?.id || "");
   if (!id) return res.status(400).json({ ok: false, error: "missing_params" });
-  const { data, error } = await supabase.from("posts").select("id,titulo,conteudo,subcategoria_slug,status,imagem,comentario_fixado,metrics").eq("id", id).maybeSingle();
+  const { data, error } = await supabase.from("posts").select("id,titulo,conteudo,subcategoria_slug,status,imagem,comentario_fixado,metrics,publish_method").eq("id", id).maybeSingle();
   if (error) return res.status(500).json({ ok: false, error: error.message });
   if (!data) return res.status(404).json({ ok: false, error: "not_found" });
   return res.status(200).json({ ok: true, post: data });
