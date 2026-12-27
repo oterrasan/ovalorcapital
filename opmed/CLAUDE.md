@@ -461,3 +461,211 @@ o OPMED como "mais um portal de notícias" sem entender a ambição real.
    em aberto acima) antes de tocar em navegação/home de novo.
 2. Nenhuma decisão de slogan definitivo, Media Kit real ou conselho
    editorial foi tomada — tudo registrado como visão, não implementado.
+
+---
+
+## 10. SESSÃO 27/12/2026 — PIVÔ DE POSICIONAMENTO: NOME NOVO + PORTAL B2P (PROFISSIONAL) + NOVO MOCKUP
+
+> ⚠️ Esta sessão foi 100% leitura + conversa + 1 mockup publicado como
+> Artifact (fora do repositório). **Nenhum arquivo em `opmed/` foi
+> alterado, criado ou deletado.** Nenhum commit de código, nenhum PR novo.
+> Esta seção só registra decisões/pendências em texto, pra não se perder
+> quando o histórico de chat for limpo. Roberto pediu explicitamente:
+> *"garanta que tudo que consta nesta conversa aqui esteja salvo em seu
+> contexto, ou atualize tudo no MD. nao quero nada de fora. faca isso pois
+> irei limpar todas as conversas."*
+
+### 10.1 — Mudança de escopo pedida por Roberto nesta sessão
+
+Roberto pediu pra focar no OPMED e "secar" ("enxugar") as categorias e
+subcategorias já discutidas, restringindo o portal a medicina e saúde,
+sem abrir pra um "ecossistema de saúde" mais amplo (negócios, mercado,
+investimento em saúde etc. — a seção 9 acima, com o Multi-Home e as 4
+portas de entrada, fica OBSOLETA nesse ponto, substituída pelo que segue):
+
+> *"preciso que se concentre nisso agora... vamos finalizar o projeto.
+> quero secar as caetgorias e subcategorias que estavamos discutindo. * o
+> portal será sobre medicina e saude - nao irei abrir alem disso por
+> enquanto"*
+
+Propus uma taxonomia enxuta de 5 macro-categorias (Prática Clínica &
+Especialidades [absorvendo Telessaúde], Odontologia, Ciência & Pesquisa
+em Saúde [absorvendo IA em Saúde como subcategoria, não mais macro],
+Saúde Mental & Comportamento, Saúde Pública & Prevenção [absorvendo
+Nutrição/Estilo de Vida]), cortando por completo "Mercado, Negócios &
+Gestão" e "Saúde Corporativa & do Trabalho" do leque de macro-editorias.
+**Essa proposta foi feita via pergunta direta a Roberto e ele a
+dispensou sem responder** ("[User dismissed — não prosseguir, aguardar
+próxima instrução]") — **não está confirmada, não foi implementada, e
+provavelmente está obsoleta** depois do pivô abaixo (taxonomia
+profissional é outra conversa).
+
+### 10.2 — 🔴 PIVÔ REAL: nome "OPMED" tem conflito, portal vira B2P (profissional)
+
+Na mesma resposta em que dispensou a pergunta acima, Roberto mudou o
+projeto de forma mais profunda:
+
+> *"bom, antes de mais nada, o nome será redefinido pois ja existe um
+> site com este nome opmed. quero fazer disso um portal para o
+> profissional da medicina e saude. antes de qualquer coisa, fale comigo
+> - quero sua recoemndacao tecnica e comercial. Vou reforcar: NAO QUERO
+> FACILIDADE, quero que vá alem do obvio - esse projeto será a cereja do
+> bolo e aqui eu quero FATURAR organicamente."*
+
+Ou seja: **3 mudanças de uma vez**:
+1. **Nome novo obrigatório** — "OPMED" colide com site já existente
+   (Roberto não disse qual, nem precisou — ele confirmou o conflito).
+2. **Público-alvo muda de leitor geral pra PROFISSIONAL da saúde** —
+   médico, dentista, enfermeiro, gestor hospitalar, farmacêutico etc. —
+   modelo B2P (business-to-professional), não mais B2C de notícia de
+   bem-estar pro público geral.
+3. **Exigência explícita de ambição** — "não quero facilidade", "vá além
+   do óbvio", "faturar organicamente" — este é pra ser o projeto mais
+   ambicioso dos três do Grupo Terrasan, com monetização real desde a
+   concepção, não um apêndice do OVC/Brasil On.
+
+### 10.3 — Recomendação técnica e comercial que dei (texto, nada implementado)
+
+Entreguei a Roberto, em prosa, a seguinte análise (nenhuma parte dela
+virou código ainda):
+
+**Por que B2P bate B2C em economia de portal de saúde:** CPM/valor de
+lead de indústria farmacêutica, laboratórios, fabricantes de
+equipamento/dispositivo médico e recrutamento hospitalar mirando
+profissional VERIFICADO é ordens de grandeza maior que tráfego geral de
+bem-estar. Referências reais citadas: Medscape Brasil, PEBMED, Fierce
+Healthcare, Becker's Hospital Review, Doximity (EUA).
+
+**O ativo real não é tráfego, é a base segmentada e verificada.** Isso
+aponta pra um gate de verificação profissional (CRM/CRO/COREN/CREFITO)
+como feature futura — mas **não bloqueante pro v1**: o site começa
+aberto/sem gate, igual qualquer portal, e a verificação vira camada
+depois, quando o produto já tiver tração.
+
+**4 caminhos de monetização, em ordem de prioridade que recomendei:**
+1. Publicidade segmentada por especialidade (o caminho mais simples e
+   de implementação mais rápida)
+2. Hub de Carreiras pago (vagas/residência/concursos em saúde)
+3. Conteúdo clínico patrocinado, com rotulagem clara ("Patrocinado por
+   X") — **⚠️ risco de compliance com o CFM não resolvido, levantado mas
+   não decidido** — exige cuidado editorial real se avançar
+4. Relatório/dado anual de mercado vendido pra indústria (ecoa o
+   "Anuário do Ecossistema da Saúde" já registrado na seção 9 antiga)
+
+**Implicação de conteúdo/taxonomia:** editorial muda de "bem-estar geral"
+pra atualização clínica por especialidade, digest de publicação
+científica (NEJM/Lancet/JAMA etc.), conteúdo de carreira/residência/
+concurso, notícia regulatória que afeta a prática (Anvisa/ANS/CFM/
+conselhos de classe), agenda de congresso/CME. **Taxonomia nova ainda
+não foi desenhada** — a de 5 macros da seção 10.1 era pro público geral,
+não serve pro público profissional.
+
+**3 perguntas que deixei em aberto pra Roberto (nenhuma respondida
+ainda):**
+1. Nome novo — minha recomendação foi **"O Valor Saúde"** (aproveita a
+   marca já existente do Grupo Terrasan/OVC), alternativas: "Prática
+   Médica BR", "Foco Médico", "Saúde & Prática".
+2. O que fazer com a conta @opmedbrasil já ativa no Instagram (1.720
+   seguidores, bio "OPMED — O Portal do Médico", estreia marcada pra
+   20/09/2026) — manter como legado/redirecionar, ou renomear junto?
+3. Aceitar patrocínio direto de indústria farmacêutica/dispositivo
+   médico desde o início, ou começar só com anúncio segmentado + Hub de
+   Carreiras pago?
+
+### 10.4 — Esclarecimento de Roberto: mecânica do site continua igual à do OVC/Brasil On
+
+Resposta de Roberto, confirmando que o REPOSICIONAMENTO (público B2P,
+nome novo, ambição comercial) não muda a ARQUITETURA de produção de
+conteúdo:
+
+> *"mas o SITE ainda será um portal de informacao, noticias etc....
+> iremos usar a mesma metodologia do ovc e do brasil oN"*
+
+Ou seja: mesmo pipeline de sempre (RSS de fontes reais → reescrita via
+IA/Gemini → Supabase → publicação automática), mesmo esqueleto visual
+(header/rails/footer já herdado do padrão OVC/Brasil On), mesmo motor de
+cards (`blocks.js`, já adaptado de `bon-*` pra `op-*` na sessão
+anterior). **O que muda é só**: (a) a seleção de fontes RSS — passam a
+ser fontes profissionais/clínicas/regulatórias, não bem-estar geral; (b)
+o tom editorial — voz pra profissional, não pra leitor leigo. Gate de
+verificação e monetização ficam como camadas futuras, não bloqueiam o v1.
+
+### 10.5 — Mockup novo publicado (Artifact, fora do repositório)
+
+Roberto rejeitou o mock antigo (`opmed-teal.vercel.app`, documentado na
+seção 4/6 acima — reaproveitamento do esqueleto OVC/Brasil On recolorido
+em teal/verde-menta de "wellness"):
+
+> *"mas ainda nao estou satisfeiro com o layout que voce me enviou da
+> ltima vez.... quero que voce monte um layoyut real e me envie. portal
+> GRANDE, fora do comum. voce ja sabe o que queremos aqui, nao me venha
+> com site fraco, pobre, pequeno ou comum...."*
+
+Construí e publiquei um mockup novo, do zero, como Claude Artifact (não
+commitado em lugar nenhum do repo, não faz parte do PR #661):
+
+**URL:** `https://claude.ai/artifact/91NeGnnZMPhAMpepK88tv4` (título "O
+Valor Saúde", Version 1)
+
+**Conceito deliberadamente diferente do mock anterior** — nada de
+teal/menta "wellness", nada de reskin do OVC. Referência: terminal
+editorial denso pra profissional, não blog de bem-estar — mistura de
+NEJM/Lancet (tipografia serifada séria) com Bloomberg/FT (densidade de
+dado, barra de ticker no topo).
+
+- **Paleta (clara):** papel marfim (`#f5f1e7`), tinta quase-preta
+  (`#14181d`), **1 único vermelho clínico/oxblood** (`#96262a`) reservado
+  só pra alerta/urgência, **1 verde clínico profundo** (`#1c6a58`, não
+  menta/pastel) só pra tag de especialidade. Versão escura espelhada via
+  `@media (prefers-color-scheme: dark)` + `[data-theme="dark"]`.
+- **Tipografia:** Fraunces (serifada, manchete/wordmark), Source Serif 4
+  (corpo de leitura), IBM Plex Mono (ticker/dado/timestamp/código
+  regulatório, `tabular-nums`) — via Google Fonts.
+- **Estrutura:** ticker "pulso do setor" no topo (alerta Anvisa/ANS,
+  epidemiologia, agenda — respeitando `prefers-reduced-motion`) →
+  masthead com wordmark serifado + busca + CTA "Cadastro Profissional" →
+  faixa de navegação rápida por especialidade → hero assimétrico
+  (matéria principal ~60% + 3 secundárias empilhadas ~40%) → corpo denso
+  de 3 colunas real (feed clínico | Boletim Regulatório + Literatura
+  Científica com citação estilo RDC/NEJM/Lancet/JAMA | rail direito:
+  Termômetro Epidemiológico, Vagas & Carreira, Agenda de Congressos,
+  Vozes da Medicina/colunistas assinados) → rodapé institucional denso
+  com cruzamento pro Grupo Terrasan/OVC/Brasil On + disclaimer
+  obrigatório ("Conteúdo jornalístico — não substitui diagnóstico,
+  prescrição ou aconselhamento clínico").
+- **Banner amarelo no topo da própria página** deixa explícito que "O
+  Valor Saúde" é só recomendação minha, ainda não confirmada por Roberto
+  — trocável em segundos assim que ele decidir o nome real.
+
+**Roberto ainda não reagiu a este mockup** — é o estado real no momento
+em que esta seção foi escrita. Nenhuma ação deve presumir aprovação.
+
+### 10.6 — 🔧 Pendências reais desta sessão (substituem/complementam as da seção 9)
+
+1. **Aguardar reação de Roberto ao mockup novo**
+   (`https://claude.ai/artifact/91NeGnnZMPhAMpepK88tv4`) antes de
+   qualquer próximo passo de design.
+2. **Nome final ainda não decidido** — "O Valor Saúde" é só recomendação
+   minha, mostrada como provisória no próprio mockup.
+3. **Destino da conta @opmedbrasil no Instagram** (1.720 seguidores,
+   estreia marcada 20/09/2026) — pergunta feita, sem resposta.
+4. **Patrocínio direto de indústria farmacêutica/dispositivo médico
+   desde o início, ou só anúncio segmentado + Carreiras no começo** —
+   pergunta feita, sem resposta.
+5. **Taxonomia nova pro público B2P** (profissional) — a proposta de 5
+   macros da seção 10.1 era pro público geral e está obsoleta; taxonomia
+   nova (prática clínica por especialidade, literatura científica,
+   carreira/residência, regulatório, congresso/CME) ainda não foi
+   desenhada em detalhe nem confirmada.
+6. **Nada bloqueante ainda**: domínio, decisão de backend Supabase
+   (próprio vs. compartilhado com OVC/Brasil On), criação do projeto
+   Vercel dedicado ("Root Directory: opmed"), fontes RSS reais
+   profissionais/clínicas/regulatórias (substituindo as fontes de
+   bem-estar geral do mock), e eventual gate de login/verificação
+   profissional (CRM/CRO/COREN/CREFITO) como feature de monetização —
+   tudo adiado de propósito, não bloqueia o v1.
+7. **Regra permanente reforçada**: nenhum código deve ser tocado em
+   `opmed/` até nome + posicionamento + taxonomia nova serem confirmados
+   por Roberto — nem taxonomia antiga (seção 8/10.1) nem a 4-portas
+   Multi-Home (seção 9) devem ser implementadas sem reconfirmação, já
+   que ambas presumem um público geral que não é mais o alvo real.
