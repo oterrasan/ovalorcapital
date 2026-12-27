@@ -151,23 +151,33 @@ const SUPABASE_URL = 'https://yntwvfcxjardzafdqanj.supabase.co';
 // ação do admin — nunca no HTML/JS estático entregue a todo mundo.
 let sb = null;
 let SB_KEY = null;
-async function ensureSbClient(token) {
-  const r = await fetch('/api/manage?action=get_admin_key&token=' + encodeURIComponent(token));
-  const d = await r.json().catch(() => ({}));
-  if (!r.ok || !d.ok || !d.key) throw new Error('unauthorized');
-  SB_KEY = d.key;
-  sb = supabase.createClient(SUPABASE_URL, SB_KEY);
-  return true;
+const PANEL_MARKER='ovc-browser-v1';
+let ADMIN_PASS='';
+function panelFetch(path,options={}) {
+  const headers=new Headers(options.headers);
+  headers.set('X-OVC-Panel','1');
+  headers.set('X-OVC-Context',window.self===window.top?'page':'frame');
+  return fetch(path,{...options,headers,credentials:'same-origin',cache:'no-store',redirect:'error'});
 }
-const ADMIN_PASS_HASH = 'f0a2470ce55e8c7a2774e60fde538043d626e0f32f02577ca9f1ce4331f8032b';
-// 02/12/2026 — ADMIN_PASS NUNCA MAIS hardcoded em texto puro aqui (vazava a
-// senha real pra qualquer visitante não-logado via "ver código-fonte", sem
-// precisar passar pelo login). Agora é uma variável de runtime: só existe no
-// navegador de quem já digitou a senha certa (ver Login/App mais abaixo),
-// nunca no HTML/JS estático entregue a todo mundo. Persiste em localStorage
-// (mesmo mecanismo que já guardava o boolean 'ovc_auth') pra sobreviver a
-// um F5 sem precisar relogar.
-let ADMIN_PASS = localStorage.getItem('ovc_auth') || '';
+async function panelRequest(action,data={}){
+  const response=await panelFetch('/api/manage?action=panel_'+action,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+  if(!response.ok)throw new Error(response.status===401?'Entre novamente.':'Não foi possível confirmar a sessão.');
+  return response.json();
+}
+async function ensureSbClient(pass,remember=false){
+  if(pass)await panelRequest('login',{password:pass,remember});
+  const d=await panelRequest('restore');
+  if(!d.ok||!d.key)throw new Error('Sessão indisponível.');
+  SB_KEY=d.key;
+  sb=supabase.createClient(SUPABASE_URL,SB_KEY);
+  ADMIN_PASS=PANEL_MARKER;
+}
+function previousPanelLogin(){
+  try{return localStorage.getItem('ovc_auth')||''}catch{return ''}
+}
+function clearPreviousLogin(){
+  try{localStorage.removeItem('ovc_auth')}catch{}
+}
 const _sha256 = async m => { const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(m)); return Array.from(new Uint8Array(b)).map(x=>x.toString(16).padStart(2,'0')).join(''); };
 
 // 31/08/2026 — BUG CRÍTICO CORRIGIDO: o Supabase retorna created_at/published_at/
@@ -273,12 +283,18 @@ function buildIgCaption(post) {
 
 // ── LOGIN ──
 function Login({ onLogin }) {
+  const [remember,setRemember]=useState(true);
+  const [pending,setPending]=useState(false);
   const [pass, setPass] = useState('');
   const [err, setErr] = useState('');
   const submit = async () => {
-    const hash = await _sha256(pass + 'ovc_salt_2026');
-    if (hash === ADMIN_PASS_HASH) { onLogin(pass); }
-    else setErr('Senha incorreta');
+    if(pending||!pass)return;
+    setPending(true);setErr('');
+    try{
+      const hash=await _sha256(pass+'ovc_salt_2026');
+      if(hash!==ADMIN_PASS_HASH)throw Error('Senha incorreta');
+      await onLogin(pass,remember);
+    }catch(e){setErr(e.message||'Falha ao entrar.');setPending(false)}
   };
   return (
     <div className="login-wrap">
@@ -287,10 +303,12 @@ function Login({ onLogin }) {
         <div className="login-tag">Centro de Comando</div>
         <div className="form-group">
           <label className="login-label">Senha</label>
-          <input className="login-input" type="password" value={pass} onChange={e=>setPass(e.target.value)} onKeyDown={e=>e.key==='Enter'&&submit()} autoFocus/>
+          <input className="login-input" name="password" autoComplete="current-password" type="password" value={pass} onChange={e=>setPass(e.target.value)} onKeyDown={e=>e.key==='Enter'&&submit()} autoFocus/>
         </div>
         {err && <div style={{color:'#f87171',fontSize:12,marginTop:4}}>{err}</div>}
-        <button className="login-btn" onClick={submit}>Entrar</button>
+        <label style={{display:'flex',gap:8,alignItems:'center',fontSize:13,margin:'12px 0',cursor:'pointer'}}><input type="checkbox" style={{width:17,height:17}} checked={remember} onChange={e=>setRemember(e.target.checked)}/>Manter acesso por 30 dias neste aparelho</label>
+        <button className="login-btn" disabled={pending} onClick={submit}>{pending?'Entrando…':'Entrar'}</button>
+        {window.self!==window.top&&<a href="/admin/" target="_blank" rel="noopener noreferrer" style={{display:'block',marginTop:14}}>Abrir em nova aba se o navegador bloquear cookies</a>}
       </div>
     </div>
   );
@@ -481,7 +499,7 @@ function Dashboard() {
                       if(!window.confirm('Apagar linhas antigas dos rastreadores diários (só dias anteriores a hoje)?')) return;
                       setLimpando(true);
                       try{
-                        const r = await fetch('/api/manage?action=limpar_gemini_budget_antigo&pass='+encodeURIComponent(ADMIN_PASS));
+                        const r = await panelFetch('/api/manage?action=limpar_gemini_budget_antigo&pass='+encodeURIComponent(ADMIN_PASS));
                         const d = await r.json();
                         if(d.ok) alert(`Limpo! ${d.apagadas} linhas antigas apagadas. ${d.de_hoje_preservadas} de hoje preservadas.`);
                         else alert('Erro ao limpar: '+(d.error||(d.erros&&d.erros.map(e=>e.prefixo+': '+e.erro).join('; '))||'desconhecido'));
@@ -1486,7 +1504,7 @@ function ReelEnquadramentoEditor({ post, info, onMetrics, onClose }) {
         rect: { x: Math.round(layout.rect.x), y: Math.round(layout.rect.y), w: Math.round(layout.rect.w / 2) * 2, h: Math.round(layout.rect.h / 2) * 2 },
         ...(trim ? { trim } : {})
       };
-      const r = await fetch('/api/manage', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-admin-password': ADMIN_PASS }, body: JSON.stringify({ action: 'reels_set_layout', post_id: post.id, layout: L, headline: mancheteParaSalvar(), borda_cor: bordaCor, caption_override: legenda.trim() || null }) });
+      const r = await panelFetch('/api/manage', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-admin-password': ADMIN_PASS }, body: JSON.stringify({ action: 'reels_set_layout', post_id: post.id, layout: L, headline: mancheteParaSalvar(), borda_cor: bordaCor, caption_override: legenda.trim() || null }) });
       const d = await r.json();
       if (!d.ok) {
         const erros = { reel_ja_publicado: 'Este Reel já foi publicado.', sem_video_original_para_montar: 'O vídeo original não está mais disponível para remontar.', montagem_em_andamento_tente_em_instantes: 'Uma montagem está em andamento — tente de novo em alguns minutos.', enquadramento_invalido: 'Enquadramento inválido — use "Resetar" e tente de novo.' };
@@ -1754,7 +1772,7 @@ const REEL_CONTAS = [
 const reelContaDe = tpl => REEL_CONTAS.some(c=>c[0]===tpl?.conta_publicacao) ? tpl.conta_publicacao : 'ovalorcapital';
 const reelContaDivergente = tpl => !!(tpl?.ig_creation_id && tpl?.ig_username && String(tpl.ig_username).replace(/^@/,'').toLowerCase() !== reelContaDe(tpl));
 async function reelAprovarNaConta(postId, conta) {
-  const r = await fetch('/api/manage', { method:'POST', headers:{'Content-Type':'application/json','x-admin-password':ADMIN_PASS}, body: JSON.stringify({action:'reels_aprovar', post_id: postId, aprovado: true, conta}) });
+  const r = await panelFetch('/api/manage', { method:'POST', headers:{'Content-Type':'application/json','x-admin-password':ADMIN_PASS}, body: JSON.stringify({action:'reels_aprovar', post_id: postId, aprovado: true, conta}) });
   return r.json();
 }
 
@@ -1774,7 +1792,7 @@ function ReelsFilaAprovados() {
   };
   const tirar = async (id) => {
     if (!confirm('Tirar este Reel da fila?')) return;
-    const r = await fetch('/api/manage', { method:'POST', headers:{'Content-Type':'application/json','x-admin-password':ADMIN_PASS}, body: JSON.stringify({action:'reels_aprovar', post_id: id, aprovado: false}) });
+    const r = await panelFetch('/api/manage', { method:'POST', headers:{'Content-Type':'application/json','x-admin-password':ADMIN_PASS}, body: JSON.stringify({action:'reels_aprovar', post_id: id, aprovado: false}) });
     const d = await r.json(); if (!d.ok) alert('❌ ' + (d.error||'falha'));
     carregar();
   };
@@ -1782,7 +1800,7 @@ function ReelsFilaAprovados() {
   const [regenerando,setRegenerando] = useState(false);
   const regenerarTodos = async () => {
     try {
-      const chamar = async (dry) => { const r = await fetch('/api/manage', { method:'POST', headers:{'Content-Type':'application/json','x-admin-password':ADMIN_PASS}, body: JSON.stringify({action:'reels_regenerar_nao_publicados', dry}) }); return r.json(); };
+      const chamar = async (dry) => { const r = await panelFetch('/api/manage', { method:'POST', headers:{'Content-Type':'application/json','x-admin-password':ADMIN_PASS}, body: JSON.stringify({action:'reels_regenerar_nao_publicados', dry}) }); return r.json(); };
       setRegenerando(true);
       const prev = await chamar(true);
       if (!prev.ok) { alert('❌ ' + (prev.error||'falha')); return; }
@@ -1797,7 +1815,7 @@ function ReelsFilaAprovados() {
     if (!confirm('Publicar agora no Instagram o Reel:\n\n' + (p.titulo||'') + '\n\nEle sai da fila e é publicado neste momento.')) return;
     setPostando(p.id);
     try {
-      const r = await fetch('/api/manage', { method:'POST', headers:{'Content-Type':'application/json','x-admin-password':ADMIN_PASS}, body: JSON.stringify({action:'reels_publish', post_id: p.id}) });
+      const r = await panelFetch('/api/manage', { method:'POST', headers:{'Content-Type':'application/json','x-admin-password':ADMIN_PASS}, body: JSON.stringify({action:'reels_publish', post_id: p.id}) });
       const d = await r.json();
       if (d.ok) alert('✅ Reel publicado em @' + (d.username||'ovalorcapital') + '!');
       else alert('❌ ' + (d.error === 'reel_sendo_remontado_na_conta_escolhida' ? 'O Reel está sendo remontado na conta escolhida. Tente de novo em alguns minutos.' : d.pending ? 'A Meta ainda está processando o vídeo. Tente de novo em 1-2 minutos.' : d.error === 'reel_ja_publicado_ou_em_publicacao' ? 'Este Reel já foi publicado ou está sendo publicado agora.' : ('Erro: ' + (d.error||'falha ao publicar'))));
@@ -1856,7 +1874,7 @@ function ReelMontagemPanel({ post, onMetrics, onPublish, publishing, onTexto }) 
     if (!onTexto) return;
     setBusy('Gerando matéria com IA...');
     try {
-      const r = await fetch('/api/manage', { method:'POST', headers:{'Content-Type':'application/json','x-admin-password':ADMIN_PASS}, body: JSON.stringify({action:'reels_gerar_materia', texto: post?.conteudo||'', titulo: post?.titulo||''}) });
+      const r = await panelFetch('/api/manage', { method:'POST', headers:{'Content-Type':'application/json','x-admin-password':ADMIN_PASS}, body: JSON.stringify({action:'reels_gerar_materia', texto: post?.conteudo||'', titulo: post?.titulo||''}) });
       const d = await r.json();
       if (!d.ok) { alert('❌ ' + (d.error||'não foi possível gerar a matéria')); return; }
       onTexto(d.titulo, d.corpo);
@@ -1881,7 +1899,7 @@ function ReelMontagemPanel({ post, onMetrics, onPublish, publishing, onTexto }) 
       if (error) { alert('❌ Falha no upload: ' + error.message); return; }
       const { data } = sb.storage.from('post-videos').getPublicUrl(path);
       setBusy('Entregando o vídeo ao Instagram...');
-      const r = await fetch('/api/manage', { method:'POST', headers:{'Content-Type':'application/json','x-admin-password':ADMIN_PASS}, body: JSON.stringify({action:'reels_set_final_file', post_id: post.id, final_url: data.publicUrl}) });
+      const r = await panelFetch('/api/manage', { method:'POST', headers:{'Content-Type':'application/json','x-admin-password':ADMIN_PASS}, body: JSON.stringify({action:'reels_set_final_file', post_id: post.id, final_url: data.publicUrl}) });
       const d = await r.json();
       if (!d.ok) { alert('❌ ' + (d.error||'falha ao preparar o vídeo')); try { await sb.storage.from('post-videos').remove([path]); } catch(_) {} return; }
       if (d.metrics && onMetrics) onMetrics(d.metrics);
@@ -1909,7 +1927,7 @@ function ReelMontagemPanel({ post, onMetrics, onPublish, publishing, onTexto }) 
     if (aprovar && !contaEscolhida && !confirm('Aprovar este Reel para publicar em ' + nomeConta(alvo) + '?\n\nEle sai sozinho no Instagram (08h às 22h, alternando com o feed) e a matéria vai ao ar no portal, sem o vídeo.')) return;
     setBusy(!aprovar ? 'Tirando da fila...' : contaEscolhida ? 'Trocando a conta...' : 'Aprovando...');
     try {
-      const r = await fetch('/api/manage', { method:'POST', headers:{'Content-Type':'application/json','x-admin-password':ADMIN_PASS}, body: JSON.stringify({action:'reels_aprovar', post_id: post.id, aprovado: aprovar, conta: alvo}) });
+      const r = await panelFetch('/api/manage', { method:'POST', headers:{'Content-Type':'application/json','x-admin-password':ADMIN_PASS}, body: JSON.stringify({action:'reels_aprovar', post_id: post.id, aprovado: aprovar, conta: alvo}) });
       const d = await r.json();
       if (!d.ok) { alert('❌ ' + (d.error||'falha')); return; }
       if (d.remontando) alert('✅ O vídeo volta para a montagem na conta ' + nomeConta(alvo) + ' (leva alguns minutos) e continua aprovado.');
@@ -2285,7 +2303,7 @@ function Postagens() {
         if (layoutPayload) payload.layout = layoutPayload;
         if (igPublishModal.fundo === 'imagem' && igPublishModal.bgUrl) payload.background_image_url = igPublishModal.bgUrl;
       }
-      const r = await fetch('/api/manage', { method:'POST', headers:{'Content-Type':'application/json','x-admin-password':ADMIN_PASS}, body: JSON.stringify(payload) });
+      const r = await panelFetch('/api/manage', { method:'POST', headers:{'Content-Type':'application/json','x-admin-password':ADMIN_PASS}, body: JSON.stringify(payload) });
       const d = await r.json();
       if (d.ok) {
         setIgPublishModal(m=>({...m, gerandoPreview:false, previewUrl:d.image_url,
@@ -2364,7 +2382,7 @@ function Postagens() {
     if (parseYouTubeId(videoUrl)) { alert('❌ Vídeo do YouTube não pode virar Reel — o Instagram exige o arquivo direto. Use "Hospedar" com um link .mp4/.webm, ou envie o arquivo.'); return; }
     setReelPublishing(postId);
     try {
-      const r = await fetch('/api/manage', { method:'POST', headers:{'Content-Type':'application/json','x-admin-password':ADMIN_PASS}, body: JSON.stringify({action:'reels_publish', post_id: postId}) });
+      const r = await panelFetch('/api/manage', { method:'POST', headers:{'Content-Type':'application/json','x-admin-password':ADMIN_PASS}, body: JSON.stringify({action:'reels_publish', post_id: postId}) });
       const d = await r.json();
       if (d.ok) { alert('✅ Publicado como Reel em @' + (d.username||'Instagram') + '!'); load(); }
       else alert('❌ ' + (d.pending ? 'Vídeo ainda processando na Meta — tente de novo em 1-2 minutos.' : ('Erro: ' + (d.error||'falha ao publicar'))));
@@ -2398,7 +2416,7 @@ function Postagens() {
       // Revisar texto com IA se solicitado
       if (flags.texto) {
         try {
-          const r = await fetch('/api/manage', {
+          const r = await panelFetch('/api/manage', {
             method: 'POST',
             headers: {'Content-Type':'application/json', 'x-admin-password':ADMIN_PASS},
             body: JSON.stringify({action:'revisar_texto_ia', texto: post.conteudo, titulo: post.titulo})
@@ -2440,7 +2458,7 @@ function Postagens() {
       // falsa impressão de que a IA tinha revisado o texto. Fix: usa a
       // action real revisar_texto_ia (ver api/manage.js), que checa `d.ok`
       // de verdade antes de aplicar qualquer coisa.
-      const r = await fetch('/api/manage', {
+      const r = await panelFetch('/api/manage', {
         method: 'POST',
         headers: {'Content-Type':'application/json', 'x-admin-password':ADMIN_PASS},
         body: JSON.stringify({action:'revisar_texto_ia', texto: post.conteudo, titulo: post.titulo})
@@ -2613,7 +2631,7 @@ function Postagens() {
       // colunista reconhecido; se não for, devolve o conteúdo intocado.
       let conteudoFinal = editPost.conteudo;
       try {
-        const fmtResp = await fetch('/api/manage', {
+        const fmtResp = await panelFetch('/api/manage', {
           method: 'POST',
           headers: {'Content-Type':'application/json','x-admin-password':ADMIN_PASS},
           body: JSON.stringify({action:'aplicar_padrao_coluna', conteudo: editPost.conteudo, subcategoria_slug: slugSub})
@@ -2639,7 +2657,7 @@ function Postagens() {
       if(error) { alert('❌ Erro ao salvar: ' + error.message); return; }
       const currentTemplate = reelTemplateInfo(editPost);
       const videoSource = currentTemplate?.rendered_url === editPost.video_url ? currentTemplate.source_url : editPost.video_url;
-      const videoResponse = await fetch('/api/manage', {
+      const videoResponse = await panelFetch('/api/manage', {
         method:'POST',
         headers:{'Content-Type':'application/json','x-admin-password':ADMIN_PASS},
         body:JSON.stringify({action:'reels_set_source',post_id:editPost.id,video_url:videoSource||''})
@@ -3266,12 +3284,10 @@ function ContasInstagram() {
 // mostra status e permite forçar uma sincronização manual — a real
 // automação roda sozinha via cron do próprio projeto Brasil ON.
 const BON_API = "https://www.obrasilon.com.br/api/manage";
-// Brasil ON usa o mesmo token admin do OVC — ver ADMIN_PASS (variável de
-// runtime, nunca hardcoded) no topo do arquivo. Os usos abaixo leem
-// ADMIN_PASS direto (nunca uma cópia local, que capturaria o valor vazio
-// de antes do login).
+// A integração externa requer uma autorização própria em memória.
 
 function BrasilOnAdmin() {
+  const [externalPass,allowExternal]=useState('');
   const [status, setStatus] = useState(null);
   const [igStatus, setIgStatus] = useState(null);
   const [igConfig, setIgConfig] = useState({enabled:false,interval:15,dailyLimit:60,categories:['politica','policia','brasil-on','futebol']});
@@ -3291,9 +3307,9 @@ function BrasilOnAdmin() {
     setLoading(true);
     try {
       const [r, ir, rr] = await Promise.all([
-        fetch(`${BON_API}?action=status&pass=${ADMIN_PASS}`),
-        fetch(`${BON_API}?action=instagram_status&pass=${ADMIN_PASS}`),
-        fetch(`${BON_API}?action=reels_config&pass=${ADMIN_PASS}`)
+        fetch(`${BON_API}?action=status&pass=${externalPass}`),
+        fetch(`${BON_API}?action=instagram_status&pass=${externalPass}`),
+        fetch(`${BON_API}?action=reels_config&pass=${externalPass}`)
       ]);
       setStatus(await r.json());
       const ig = await ir.json();
@@ -3313,12 +3329,12 @@ function BrasilOnAdmin() {
     setLoading(false);
   };
 
-  useEffect(() => { load(); }, []);
+  useEffect(() => { if(externalPass)load(); }, [externalPass]);
 
   const sincronizar = async () => {
     setSyncing(true); setMsg("");
     try {
-      const r = await fetch(`${BON_API}?action=sync&pass=${ADMIN_PASS}`, { method: "POST" });
+      const r = await fetch(`${BON_API}?action=sync&pass=${externalPass}`, { method: "POST" });
       const d = await r.json();
       setMsg(d.ok ? `✅ ${d.sincronizados} post(s) novo(s) sincronizado(s) (de ${d.candidatos} candidatos analisados).` : `❌ ${d.error || "erro desconhecido"}`);
       load();
@@ -3342,7 +3358,7 @@ function BrasilOnAdmin() {
     try {
       const r = await fetch(`${BON_API}?action=instagram_publish`, {
         method: 'POST', headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({ pass: ADMIN_PASS, post_id: postId })
+        body: JSON.stringify({ pass: externalPass, post_id: postId })
       });
       const d = await r.json();
       setMsg(d.ok ? `✅ Publicado em @obrasilon (ig:${d.ig_id}).` : `❌ ${d.error || 'erro desconhecido'}`);
@@ -3357,7 +3373,7 @@ function BrasilOnAdmin() {
     try {
       const r = await fetch(`${BON_API}?action=instagram_account`, {
         method:'POST', headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({pass:ADMIN_PASS,ig_user_id:igAccount.ig_user_id,token:igAccount.token})
+        body:JSON.stringify({pass:externalPass,ig_user_id:igAccount.ig_user_id,token:igAccount.token})
       });
       const d = await r.json();
       if(!d.ok) throw new Error(d.error||'erro ao salvar conta');
@@ -3373,7 +3389,7 @@ function BrasilOnAdmin() {
     try {
       const r = await fetch(`${BON_API}?action=instagram_config`, {
         method:'POST', headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({pass:ADMIN_PASS,...igConfig})
+        body:JSON.stringify({pass:externalPass,...igConfig})
       });
       const d = await r.json();
       if(!d.ok) throw new Error(d.blockers?.join(', ')||d.error||'erro ao salvar configuração');
@@ -3398,7 +3414,7 @@ function BrasilOnAdmin() {
       const next = !igConfig.enabled;
       const r = await fetch(`${BON_API}?action=instagram_config`, {
         method:'POST', headers:{'Content-Type':'application/json'},
-        body: JSON.stringify({ pass: ADMIN_PASS, enabled: next })
+        body: JSON.stringify({ pass: externalPass, enabled: next })
       });
       const d = await r.json();
       if (!d.ok) throw new Error(d.blockers?.join(', ') || d.error || 'erro ao pausar/retomar');
@@ -3415,7 +3431,7 @@ function BrasilOnAdmin() {
     try {
       const r = await fetch(`${BON_API}?action=reels_config`, {
         method:'POST', headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({pass:ADMIN_PASS,enabled:reelsEnabled})
+        body:JSON.stringify({pass:externalPass,enabled:reelsEnabled})
       });
       const d = await r.json();
       if(!d.ok) throw new Error(d.error||'erro ao salvar configuração');
@@ -3425,6 +3441,7 @@ function BrasilOnAdmin() {
   };
   const igCategories = [['politica','Política'],['policia','Polícia'],['brasil-on','Brasil ON'],['futebol','Futebol']];
 
+  if(!externalPass)return <div className="page-body"><h3>Brasil ON</h3><p>Esta integração usa uma credencial separada, mantida apenas enquanto esta tela estiver aberta.</p><form onSubmit={e=>{e.preventDefault();allowExternal(e.target.elements.external.value)}}><input type="password" name="external" autoComplete="off" required placeholder="Senha da integração"/><button className="btn btn-primary">Conectar ao Brasil ON</button></form></div>;
   return (
     <div>
       <div className="page-header"><div className="page-title">🇧🇷 Brasil ON</div><div className="page-sub">Portal separado (obrasilon.com.br) — reposta automaticamente Brasil ON + Futebol do OVC</div></div>
@@ -4595,7 +4612,7 @@ function ColunistasAdmin({ setPage }){
   async function criarLogin(e){
     e.preventDefault(); setCriando(true); setMsg('');
     try{
-      const r = await fetch('/api/manage',{method:'POST',headers:{'Content-Type':'application/json','x-admin-password':ADMIN_PASS},body:JSON.stringify({action:'create_colunista',...form})});
+      const r = await panelFetch('/api/manage',{method:'POST',headers:{'Content-Type':'application/json','x-admin-password':ADMIN_PASS},body:JSON.stringify({action:'create_colunista',...form})});
       const d = await r.json();
       if(r.ok&&d.ok){
         setMsg('✅ Login criado!');
@@ -4648,7 +4665,7 @@ function ColunistasAdmin({ setPage }){
     if(!showNovoArtigoModal) return;
     setSubmetendo(true); setMsg('');
     try{
-      const r = await fetch('/api/manage',{method:'POST',headers:{'Content-Type':'application/json','x-admin-password':ADMIN_PASS},
+      const r = await panelFetch('/api/manage',{method:'POST',headers:{'Content-Type':'application/json','x-admin-password':ADMIN_PASS},
         body:JSON.stringify({action:'admin_colunista_post',nome_colunista:showNovoArtigoModal.nome,titulo:novoArtigo.titulo,conteudo:novoArtigo.conteudo,imagem:novoArtigo.imagem||null})});
       const d = await r.json();
       if(d.ok){
@@ -4674,7 +4691,7 @@ function ColunistasAdmin({ setPage }){
     if(!url){ setShowFotoModal(null); return; }
     setSalvandoFoto(true);
     try{
-      const r = await fetch('/api/manage',{method:'POST',headers:{'Content-Type':'application/json','x-admin-password':ADMIN_PASS},
+      const r = await panelFetch('/api/manage',{method:'POST',headers:{'Content-Type':'application/json','x-admin-password':ADMIN_PASS},
         body:JSON.stringify({action:'update_colunista_photo', nome, foto_url:url})});
       const d = await r.json();
       if(d.ok){
@@ -4921,7 +4938,7 @@ function EditorColunas() {
     setGerando(true);
     setResultado(null);
     try {
-      const r = await fetch('/api/manage', {
+      const r = await panelFetch('/api/manage', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-admin-password': ADMIN_PASS },
         body: JSON.stringify({ action: 'gerar_coluna', colunista_nome: colunista, tema, referencias, contexto })
@@ -5378,7 +5395,7 @@ function VideosAdmin() {
     if (parseYouTubeId(videoUrl)) { alert('❌ Vídeo do YouTube não pode virar Reel — o Instagram exige o arquivo direto.'); return; }
     setReelPublishing(postId);
     try {
-      const r = await fetch('/api/manage', { method:'POST', headers:{'Content-Type':'application/json','x-admin-password':ADMIN_PASS}, body: JSON.stringify({action:'reels_publish', post_id: postId}) });
+      const r = await panelFetch('/api/manage', { method:'POST', headers:{'Content-Type':'application/json','x-admin-password':ADMIN_PASS}, body: JSON.stringify({action:'reels_publish', post_id: postId}) });
       const d = await r.json();
       if (d.ok) alert('✅ Publicado como Reel em @' + (d.username||'Instagram') + '!');
       else alert('❌ ' + (d.pending ? 'Vídeo ainda processando na Meta — tente de novo em 1-2 minutos.' : ('Erro: ' + (d.error||'falha ao publicar'))));
@@ -5423,7 +5440,7 @@ function VideosAdmin() {
   const salvar = async (url) => {
     if (!selectedId) return false;
     setSaveMsg('');
-    const response = await fetch('/api/manage', {
+    const response = await panelFetch('/api/manage', {
       method:'POST',
       headers:{'Content-Type':'application/json','x-admin-password':ADMIN_PASS},
       body:JSON.stringify({action:'reels_set_source',post_id:selectedId,video_url:url||''})
@@ -5651,7 +5668,7 @@ function LinkManualAdmin() {
     if (!confirm('Remover todos os pedidos que falharam? Os que ainda estão na fila ou capturando agora continuam intocados.')) return;
     setLimpandoFalhas(true);
     try {
-      const r = await fetch('/api/manage?action=link_jobs_limpar_falhas&pass=' + encodeURIComponent(ADMIN_PASS));
+      const r = await panelFetch('/api/manage?action=link_jobs_limpar_falhas&pass=' + encodeURIComponent(ADMIN_PASS));
       const d = await r.json();
       if (d.ok) alert(`Limpo! ${d.apagadas} pedido(s) com falha removido(s).`);
       else alert('Erro ao limpar: ' + (d.error || 'desconhecido'));
@@ -6175,7 +6192,7 @@ function FeedEnquadramentoEditor({ post, onDone, onClose }) {
     setSalvando(automatico ? 'Voltando ao automático...' : 'Montando...');
     try {
       const L = automatico ? null : layoutParaApi();
-      const r = await fetch('/api/manage', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-admin-password': ADMIN_PASS }, body: JSON.stringify({ action: 'feed_set_adjustments', post_id: post.id, layout: L, headline: mancheteParaSalvar(), borda_cor: bordaCor, caption_override: legenda.trim() || null }) });
+      const r = await panelFetch('/api/manage', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-admin-password': ADMIN_PASS }, body: JSON.stringify({ action: 'feed_set_adjustments', post_id: post.id, layout: L, headline: mancheteParaSalvar(), borda_cor: bordaCor, caption_override: legenda.trim() || null }) });
       const d = await r.json();
       if (!d.ok) {
         const erros = { materia_ja_publicada_no_instagram: 'Esta matéria já foi publicada no Instagram.', enquadramento_invalido: 'Enquadramento inválido — use "Resetar" e tente de novo.' };
@@ -6208,7 +6225,7 @@ function FeedEnquadramentoEditor({ post, onDone, onClose }) {
     previewTimerRef.current = setTimeout(async () => {
       setPreviewLoading(true); setPreviewErro('');
       try {
-        const r = await fetch('/api/manage', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-admin-password': ADMIN_PASS }, body: JSON.stringify({ action: 'feed_preview', post_id: post.id, layout: layoutParaApi(), headline: mancheteParaSalvar(), borda_cor: bordaCor }) });
+        const r = await panelFetch('/api/manage', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-admin-password': ADMIN_PASS }, body: JSON.stringify({ action: 'feed_preview', post_id: post.id, layout: layoutParaApi(), headline: mancheteParaSalvar(), borda_cor: bordaCor }) });
         const d = await r.json();
         if (meuId !== previewReqRef.current) return; // resposta de um ajuste já superado
         if (d.ok) setPreviewReal(d.preview_url); else setPreviewErro(d.error || 'não foi possível gerar a prévia real');
@@ -6466,7 +6483,7 @@ function FeedPainelEdicao({ post, onMetrics }) {
   const chamar = async (action, extra) => {
     setBusy(true);
     try {
-      const r = await fetch('/api/manage', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-admin-password': ADMIN_PASS }, body: JSON.stringify({ action, post_id: post.id, ...(extra || {}) }) });
+      const r = await panelFetch('/api/manage', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-admin-password': ADMIN_PASS }, body: JSON.stringify({ action, post_id: post.id, ...(extra || {}) }) });
       const d = await r.json();
       if (!d.ok) { alert('❌ ' + (d.error || 'falha')); return; }
       if (d.metrics && onMetrics) onMetrics(d.metrics);
@@ -6541,7 +6558,7 @@ function FeedFilaAprovacao() {
   const chamar = async (action, post_id, extra) => {
     setBusy(post_id);
     try {
-      const r = await fetch('/api/manage', { method:'POST', headers:{'Content-Type':'application/json','x-admin-password':ADMIN_PASS}, body: JSON.stringify({action, post_id, ...(extra||{})}) });
+      const r = await panelFetch('/api/manage', { method:'POST', headers:{'Content-Type':'application/json','x-admin-password':ADMIN_PASS}, body: JSON.stringify({action, post_id, ...(extra||{})}) });
       const d = await r.json();
       if (!d.ok) alert('❌ ' + (d.error||'falha'));
     } catch(e) { alert('❌ Erro de conexão: ' + e.message); }
@@ -6834,46 +6851,21 @@ function ReescritaOVC({onVerPendentes, embutido}) {
 }
 
 function App() {
-  // 07/12/2026 — 3 estados, não mais 2: null = "ainda checando a sessão
-  // salva" (nunca mostra nada que dependa de `sb` nesse meio-tempo), true =
-  // logado DE VERDADE com `sb` já funcionando, false = mostra o login. Antes
-  // disto, auth virava `true` de forma SÍNCRONA só por existir algo salvo em
-  // localStorage, e `sb` já era um client pronto desde o carregamento da
-  // página (chave hardcoded) — agora `sb` só existe depois de
-  // ensureSbClient() buscar a chave real do servidor, então auth não pode
-  // mais virar true antes disso terminar.
-  const [auth, setAuth] = useState(null);
+  const [auth,setAuth]=useState(null);
   const [page, setPageRaw] = useState('dashboard');
   const [aba, setAba] = useState(null);
-  // 02/12/2026 — BUG REAL: sessões já logadas ANTES da correção de 02/12/2026
-  // guardavam só um boolean ('1') em ovc_auth, não a senha real — depois do
-  // deploy, ADMIN_PASS carregava esse '1' em vez da senha, e toda chamada de
-  // API que manda ADMIN_PASS (ex: "Limpar falhas" na fila de captura) dava
-  // "unauthorized" pra sempre, sem nunca pedir login de novo. Valida o valor
-  // salvo contra o hash real assim que o app monta; se não bater, desloga e
-  // força um novo login, que grava a senha real de verdade.
-  // 07/12/2026 — também busca a chave real do Supabase (ensureSbClient) antes
-  // de liberar o app pra sessão salva — sem isso, `sb` continuaria null e
-  // toda tela quebraria silenciosamente.
-  useEffect(() => {
-    const saved = localStorage.getItem('ovc_auth') || '';
-    if (!saved) { setAuth(false); return; }
-    _sha256(saved + 'ovc_salt_2026').then(async hash => {
-      if (hash !== ADMIN_PASS_HASH) {
-        localStorage.removeItem('ovc_auth');
-        ADMIN_PASS = '';
-        setAuth(false);
-        return;
-      }
-      try {
-        await ensureSbClient(saved);
-        setAuth(true);
-      } catch (_) {
-        localStorage.removeItem('ovc_auth');
-        ADMIN_PASS = '';
-        setAuth(false);
-      }
-    });
+  useEffect(()=>{
+    let active=true;
+    (async()=>{
+      const previous=previousPanelLogin();
+      try{
+        if(previous&&await _sha256(previous+'ovc_salt_2026')===ADMIN_PASS_HASH)await ensureSbClient(previous,true);
+        else await ensureSbClient();
+        if(active)setAuth(true);
+      }catch(_){if(active)setAuth(false)}
+      finally{clearPreviousLogin()}
+    })();
+    return ()=>{active=false};
   }, []);
   const setPage = (id) => {
     const antiga = PAGINA_ANTIGA[id];
@@ -6896,15 +6888,10 @@ function App() {
   },[auth]);
 
   if (auth === null) return <div style={{display:'flex',alignItems:'center',justifyContent:'center',height:'100vh',color:'#94a3b8',fontSize:14}}>Carregando…</div>;
-  if (!auth) return <Login onLogin={async (pass)=>{
-    try {
-      await ensureSbClient(pass);
-      localStorage.setItem('ovc_auth',pass);
-      ADMIN_PASS=pass;
-      setAuth(true);
-    } catch (_) {
-      setAuth(false);
-    }
+  if (!auth) return <Login onLogin={async (pass,remember)=>{
+    await ensureSbClient(pass,remember);
+    clearPreviousLogin();
+    setAuth(true);
   }}/>;
 
   const itemAtual = MENU.flatMap(g=>g.itens).find(i=>i.id===page) || MENU[0].itens[0];
@@ -6932,7 +6919,7 @@ function App() {
         </nav>
         <div className="sidebar-footer">
           <div className="ver">Admin OVC v3.1 · 2026</div>
-          <button className="logout-btn" onClick={()=>{localStorage.removeItem('ovc_auth');sb=null;SB_KEY=null;setAuth(false);}}>↩ Sair</button>
+            <button className="logout-btn" onClick={async()=>{try{await panelRequest('logout');clearPreviousLogin();ADMIN_PASS='';sb=null;SB_KEY=null;location.reload()}catch(e){alert('Não foi possível sair. Tente de novo.')}}}>↩ Sair</button>
         </div>
       </div>
       <div className="main">

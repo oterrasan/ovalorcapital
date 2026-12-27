@@ -140,7 +140,63 @@ const VENDOR_JS = {
   html2canvas: "https://html2canvas.hertzen.com/dist/html2canvas.min.js"
 };
 
+
+// Sessões do painel. Só o identificador aleatório permanece no navegador.
+const panelMarker = "ovc-browser-v1";
+async function panelSession(req, res) {
+  const cmd = req.query.action;
+  const endpoint = ["panel_login","panel_restore","panel_logout"].includes(cmd);
+  const byHeader = req.headers["x-admin-password"] === panelMarker;
+  const byQuery = req.query.pass === panelMarker && req.headers["x-ovc-panel"] === "1";
+  if (!endpoint && !byHeader && !byQuery) return false;
+  res.setHeader("Cache-Control","private, no-store");
+  const reject = (status) => { res.status(status).json({ok:false}); return true; };
+  const origin = req.headers.origin;
+  const same = ["https://www.ovalorcapital.com.br","https://ovalorcapital.com.br"].includes(origin);
+  if (origin ? !same : req.headers["sec-fetch-site"] !== "same-origin") return reject(403);
+  if (endpoint && (req.method !== "POST" || !same || req.headers["x-ovc-panel"] !== "1")) return reject(403);
+  const framed = req.headers["x-ovc-context"] === "frame";
+  const name = framed ? "__Host-ovc_embed" : "__Host-ovc_session";
+  const raw = (req.headers.cookie || "").split(/;\s*/).find(v=>v.startsWith(name+"="))?.slice(name.length+1);
+  const id = t => "ovcsess:" + crypto.createHmac("sha256", ADMIN_PASS).update("panel-v1:"+t).digest("base64url");
+  const key = raw && /^[a-f0-9]{64}$/.test(raw) ? id(raw) : null;
+  const set = (t,ttl) => res.setHeader("Set-Cookie",name+"="+t+"; Path=/; Secure; HttpOnly; SameSite="+(framed?"None; Partitioned":"Strict")+"; Max-Age="+ttl);
+  const end = async () => {
+    if (key) {
+      const {error} = await supabase.from("config").delete().eq("key",key);
+      if (error) throw new Error("panel logout");
+    }
+  };
+  if (cmd === "panel_logout") {
+    await end();set("",0);res.status(200).json({ok:true});return true;
+  }
+  if (cmd === "panel_login") {
+    const pass = req.body?.password;
+    if (!pass || typeof pass !== "string" || pass !== ADMIN_PASS) return reject(401);
+    const ttl = req.body.remember === true ? 2592000 : 28800;
+    const t = crypto.randomBytes(32).toString("hex");
+    await end();
+    const {error} = await supabase.from("config").insert({key:id(t),value:String(Date.now()+ttl*1000)});
+    if (error) return reject(503);
+    set(t,ttl);res.status(200).json({ok:true});return true;
+  }
+  if (!key) return reject(401);
+  const {data,error} = await supabase.from("config").select("value").eq("key",key).maybeSingle();
+  if (error) return reject(503);
+  if (!data || !(Number(data.value)>Date.now())) {
+    if (data) await end();
+    set("",0);return reject(401);
+  }
+  if (cmd === "panel_restore") {
+    res.status(200).json({ok:true,key:SUPABASE_KEY});return true;
+  }
+  if (byHeader) req.headers["x-admin-password"]=ADMIN_PASS;
+  if (byQuery) req.query.pass=ADMIN_PASS;
+  return false;
+}
+
 export default async function handler(req, res) {
+  try{if(await panelSession(req,res))return}catch{ return res.status(503).json({ok:false}) }
   res.setHeader("Access-Control-Allow-Origin", "*");
 
   try {
