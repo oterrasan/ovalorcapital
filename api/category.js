@@ -855,6 +855,13 @@ export default async function handler(req, res) {
   html = html.replace(/<title>[^<]*<\/title>/i, "");
   html = html.replace(/<meta\s+name="description"[^>]*>/i, "");
   html = html.replace(/<link\s+rel="canonical"[^>]*>/i, "");
+  // 27/12/2026 — mesma causa raiz do fix em api/article.js: o template
+  // estático já traz seu próprio og:*/twitter:* fixo (og:image do logo
+  // genérico), e só title/description/canonical eram removidos antes de
+  // injetar os reais — ficavam duplicados, e o WhatsApp/Telegram/etc.
+  // pegavam o og:image genérico em vez do real ao compartilhar a página.
+  html = html.replace(/<meta\s+property="og:[^"]+"[^>]*>\s*/gi, "");
+  html = html.replace(/<meta\s+name="twitter:[^"]+"[^>]*>\s*/gi, "");
   html = html.replace("</head>", seoTags + "\n</head>");
 
   res.setHeader("Content-Type", "text/html; charset=utf-8");

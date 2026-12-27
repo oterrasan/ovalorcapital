@@ -366,6 +366,21 @@ export default async function handler(req, res) {
     html = html.replace(/<title>[\s\S]*?<\/title>/i, "");
     html = html.replace(/<meta\s+name=["']description["'][^>]*>/i, "");
     html = html.replace(/<link\s+rel=["']canonical["'][^>]*>/i, "");
+    // 27/12/2026 — causa raiz real do link preview (WhatsApp/Telegram/etc.)
+    // mostrando o logo genérico do portal em vez da foto real do artigo: o
+    // template estático de categoria já vem com seu próprio bloco fixo de
+    // og:*/twitter:* (og:image apontando pro logo, og:title genérico "Política
+    // | O Valor Capital" etc.) e o código só removia <title>/description/
+    // canonical antes de injetar os reais — os 12 meta tags og:*/twitter:*
+    // do template ficavam DUPLICADOS na página junto dos corretos. Scrapers de
+    // link preview não tratam isso como "array de imagens" por padrão: o
+    // WhatsApp pega o og:image genérico (primeira ocorrência) mesmo com o
+    // og:title real (outra ocorrência) aparecendo certo — inconsistente e
+    // errado pra qualquer artigo do portal, não só coluna. Fix: remover TODO
+    // og:*/twitter:* do template antes de injetar os reais, igual já era
+    // feito pra title/description/canonical.
+    html = html.replace(/<meta\s+property=["']og:[^"']+["'][^>]*>\s*/gi, "");
+    html = html.replace(/<meta\s+name=["']twitter:[^"']+["'][^>]*>\s*/gi, "");
     html = html.includes("</head>") ? html.replace("</head>", () => `${seoTags}\n</head>`) : `${seoTags}\n${html}`;
 
     // Remove o hero genérico de categoria (H1/texto fixo de template) e

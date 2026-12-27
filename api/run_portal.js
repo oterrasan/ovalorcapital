@@ -2907,6 +2907,28 @@ const COLUNA_AUTO_INSTAGRAM_HANDLE = {
   "adriana-ferreira": "adriana.ferreirasp",
   "beta-ferreira":    "souabetaferreira"
 };
+// 27/12/2026 — Roberto: "TODA PUBLICACAO DEVE TER FRASE FIXADA... ISSO DEVE
+// SER AUTOMATICO." Duplicado sem import cruzado de api/manage.js (mesmo
+// padrão já usado no projeto inteiro) — gera um resumo editorial (120-160
+// chars, Regra #1) a partir do corpo CRU da coluna, antes do cabeçalho
+// "COLUNA Nome/@handle/data" ser adicionado por wrapColunaConteudoAuto().
+function gerarResumoAutomaticoColuna(corpoHtml) {
+  const texto = String(corpoHtml || "")
+    .replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, " ")
+    .replace(/<\/(p|div|h[1-6]|li|blockquote)>/gi, " ")
+    .replace(/<br\s*\/?>/gi, " ")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!texto) return "";
+  if (texto.length <= 160) return texto;
+  const janela = texto.slice(0, 161);
+  const fimFrase = Math.max(janela.lastIndexOf(". "), janela.lastIndexOf("! "), janela.lastIndexOf("? "));
+  if (fimFrase >= 100) return janela.slice(0, fimFrase + 1).trim();
+  const corteEspaco = janela.slice(0, 157).lastIndexOf(" ");
+  return ((corteEspaco > 60 ? janela.slice(0, corteEspaco) : janela.slice(0, 157)).trim() + "…");
+}
 function wrapColunaConteudoAuto(conteudo, slug) {
   const nome = COLUNA_AUTO_NOME_COMPLETO[slug] || "Redação OVC";
   const dataExtenso = new Date().toLocaleDateString("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "long", year: "numeric" });
@@ -2998,7 +3020,7 @@ async function autoColunaDiaria(req, res) {
       }
       const post = {
         titulo: stripTitle(titulo), conteudo: wrapColunaConteudoAuto(corpo, slug),
-        comentario_fixado: "", imagem: imagemFinal, hash,
+        comentario_fixado: gerarResumoAutomaticoColuna(corpo), imagem: imagemFinal, hash,
         status: "publicado", approved: true, publish_method: "colunista",
         published_at: new Date().toISOString(), user_tags: JSON.stringify(["colunistas"]),
         subcategoria: persona.nome, subcategoria_slug: slug,

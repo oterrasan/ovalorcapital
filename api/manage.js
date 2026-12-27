@@ -334,6 +334,7 @@ export default async function handler(req, res) {
     if (action === "inteligencia") return handleInteligencia(req, res, body);
     if (action === "gerar_coluna") return handleGerarColuna(req, res, body);
     if (action === "aplicar_padrao_coluna") return handleAplicarPadraoColuna(req, res, body);
+    if (action === "corrigir_comentario_fixado_colunas") return handleCorrigirComentarioFixadoColunas(req, res, body);
     if (action === "editar_conteudo") return handleEditarConteudo(req, res, body);
     if (action === "get_post") return handleGetPost(req, res, body);
     if (action === "listar_pendentes_colunista") return handleListarPendentesColunista(req, res, body);
@@ -4972,6 +4973,31 @@ function removerCabecalhoRodapeColunaAntigo(conteudo) {
   while (footerBlockRe.test(t)) t = t.replace(footerBlockRe, "").trimEnd();
   return t.trim();
 }
+// 27/12/2026 — Roberto: "TODA PUBLICACAO DEVE TER FRASE FIXADA! E SE O
+// COLUNISTA NAO COLOCOU, O SISTEMA DEVE COLOCAR... ISSO DEVE SER
+// AUTOMATICO." Gera um resumo editorial (120-160 chars, Regra #1) a partir
+// do PRÓPRIO texto real da coluna — nunca inventa fato, só extrai e corta
+// com cuidado (nunca no meio de uma palavra, de preferência numa fronteira
+// de frase). Chamada sempre com o corpo CRU, antes de wrapColunaConteudo()
+// adicionar o cabeçalho "COLUNA Nome/@handle/data" — por isso nunca produz
+// a contaminação do bug original (ver api/article.js, 27/12/2026).
+function gerarResumoAutomatico(corpoHtml) {
+  const texto = String(corpoHtml || "")
+    .replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, " ")
+    .replace(/<\/(p|div|h[1-6]|li|blockquote)>/gi, " ")
+    .replace(/<br\s*\/?>/gi, " ")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!texto) return "";
+  if (texto.length <= 160) return texto;
+  const janela = texto.slice(0, 161);
+  const fimFrase = Math.max(janela.lastIndexOf(". "), janela.lastIndexOf("! "), janela.lastIndexOf("? "));
+  if (fimFrase >= 100) return janela.slice(0, fimFrase + 1).trim();
+  const corteEspaco = janela.slice(0, 157).lastIndexOf(" ");
+  return ((corteEspaco > 60 ? janela.slice(0, corteEspaco) : janela.slice(0, 157)).trim() + "…");
+}
 function wrapColunaConteudo(conteudo, slug) {
   const nome = COLUNISTA_NOME_COMPLETO[slug] || COLUNISTA_LABEL[slug] || "Redação OVC";
   const dataExtenso = new Date().toLocaleDateString("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "long", year: "numeric" });
@@ -5000,6 +5026,36 @@ async function handleAplicarPadraoColuna(req, res, body) {
   if (!checkAdmin(req, body)) return res.status(401).json({ ok: false, error: "unauthorized" });
   const conteudo = String(body?.conteudo || "");
   return res.status(200).json({ ok: true, conteudo: aplicarPadraoColunaSeAplicavel(conteudo, body?.subcategoria_slug) });
+}
+// 27/12/2026 — Roberto: "e se tiver erro, o sistema deve arrumar". Corrige em
+// lote todo post de colunista (publicado ou pendente) sem frase fixada
+// própria (comentario_fixado nulo/vazio) — remove primeiro o cabeçalho/
+// rodapé de coluna já gravado (removerCabecalhoRodapeColunaAntigo), pra
+// nunca repetir a contaminação do bug original (COLUNA Nome/@handle/data
+// grudado no resumo), e gera um resumo real a partir só do texto da coluna.
+// Nunca toca em conteudo/status/approved — só o campo comentario_fixado.
+async function handleCorrigirComentarioFixadoColunas(req, res, body) {
+  if (!checkAdmin(req, body)) return res.status(401).json({ ok: false, error: "unauthorized" });
+  const { data, error } = await supabase.from("posts")
+    .select("id,conteudo,comentario_fixado")
+    .eq("publish_method", "colunista")
+    .or("comentario_fixado.is.null,comentario_fixado.eq.")
+    .limit(500);
+  if (error) return res.status(500).json({ ok: false, error: error.message });
+  const candidatos = data || [];
+  let corrigidos = 0;
+  const falhas = [];
+  for (const post of candidatos) {
+    const limpo = removerCabecalhoRodapeColunaAntigo(post.conteudo);
+    const resumo = gerarResumoAutomatico(limpo);
+    if (!resumo) { falhas.push(post.id); continue; }
+    const { error: upErr } = await supabase.from("posts")
+      .update({ comentario_fixado: resumo, updated_at: new Date().toISOString() })
+      .eq("id", post.id);
+    if (upErr) { falhas.push(post.id); continue; }
+    corrigidos++;
+  }
+  return res.status(200).json({ ok: true, candidatos: candidatos.length, corrigidos, falhas: falhas.length, falha_ids: falhas });
 }
 // 06/12/2026 — correção em lote dos posts pendentes de colunista: nenhuma
 // action existente atualiza só o `conteudo` sem também forçar status=
@@ -5094,7 +5150,7 @@ async function handleGerarColuna(req, res, body) {
     const hash = crypto.createHash("md5").update(slug + "_" + tema.slice(0, 100) + "_" + Date.now()).digest("hex");
     const post = {
       titulo, conteudo: wrapColunaConteudo(corpo, slug),
-      comentario_fixado: "",
+      comentario_fixado: gerarResumoAutomatico(corpo),
       imagem: null, hash,
       status: "pendente", approved: false,
       publish_method: "colunista",
@@ -5182,9 +5238,11 @@ async function handleSubmitColunistaPost(req, res, body) {
   const tituloClean = String(titulo).trim();
   const hash = crypto.createHash("md5").update(tituloClean + "_colunista_" + colunista_id).digest("hex");
 
+  const conteudoCru = String(conteudo).trim();
   const post = {
     titulo: tituloClean,
-    conteudo: wrapColunaConteudo(String(conteudo).trim(), slug),
+    conteudo: wrapColunaConteudo(conteudoCru, slug),
+    comentario_fixado: gerarResumoAutomatico(conteudoCru),
     imagem: imagem || null,
     hash,
     status: "pendente",
@@ -5194,7 +5252,7 @@ async function handleSubmitColunistaPost(req, res, body) {
     subcategoria: col.nome,
     subcategoria_slug: slug,
     published_at: null,
-    metrics: JSON.stringify({ meta_title: tituloClean.slice(0, 55) })
+    metrics: JSON.stringify({ meta_title: tituloClean.slice(0, 55), meta_descricao: gerarResumoAutomatico(conteudoCru) })
   };
 
   const { data: saved, error: saveErr } = await supabase.from("posts").insert(post).select("id").maybeSingle();
@@ -5215,10 +5273,13 @@ async function handleAdminColunistaPost(req, res, body) {
   const tituloClean = String(titulo).trim();
   const subcSlug = String(nome_colunista).toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g,"").replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"");
   const hash = crypto.createHash("md5").update(tituloClean + "_admin_col_" + nome_colunista).digest("hex");
+  const conteudoCru = String(conteudo).trim();
+  const comentarioFinal = (comentario_fixado ? String(comentario_fixado).trim() : "") || gerarResumoAutomatico(conteudoCru);
 
   const post = {
     titulo: tituloClean,
-    conteudo: wrapColunaConteudo(String(conteudo).trim(), subcSlug),
+    conteudo: wrapColunaConteudo(conteudoCru, subcSlug),
+    comentario_fixado: comentarioFinal,
     imagem: imagem || null,
     hash,
     status: "publicado",
@@ -5228,9 +5289,8 @@ async function handleAdminColunistaPost(req, res, body) {
     subcategoria: String(nome_colunista).trim(),
     subcategoria_slug: subcSlug,
     published_at: new Date().toISOString(),
-    metrics: JSON.stringify({ meta_title: tituloClean.slice(0, 55), meta_descricao: comentario_fixado || undefined })
+    metrics: JSON.stringify({ meta_title: tituloClean.slice(0, 55), meta_descricao: comentarioFinal })
   };
-  if (comentario_fixado) post.comentario_fixado = String(comentario_fixado).trim();
 
   const { data: saved, error: saveErr } = await supabase.from("posts").insert(post).select("id").maybeSingle();
   if (saveErr) return res.status(500).json({ ok: false, error: saveErr.message });
