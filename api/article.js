@@ -285,7 +285,7 @@ export default async function handler(req, res) {
     const preload = {
       id: row.id,
       titulo: title,
-      subtitulo: row.comentario_fixado || description,
+      subtitulo: row.comentario_fixado || "",
       resumo: description,
       corpo: row.conteudo || "",
       conteudo: row.conteudo || "",
