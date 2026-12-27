@@ -539,6 +539,21 @@ function loadLiveConfig() {
   return _liveConfigCache;
 }
 
+function removerCabecalhoColunaParaResumo(conteudo) {
+  let t = String(conteudo || "").trim();
+  const headerBlockRe = /^<p[^>]*>([\s\S]*?)<\/p>\s*/i;
+  for (let i = 0; i < 4; i++) {
+    const m = t.match(headerBlockRe);
+    if (!m) break;
+    const inner = m[1].replace(/<[^>]+>/g, "").trim();
+    const pareceTitulo = /\bCOLUNA\b/i.test(inner);
+    const pareceLinhaDeHandle = /^@[\w.]+(\s*·\s*@[\w.]+)?$/.test(inner);
+    const pareceLinhaDeData = /^\d{1,2}\s+de\s+\p{L}+\s+de\s+\d{4}$/iu.test(inner);
+    if (!pareceTitulo && !pareceLinhaDeHandle && !pareceLinhaDeData) break;
+    t = t.slice(m[0].length);
+  }
+  return t.trim();
+}
 function formatPost(row, full) {
   const tags = parseTags(row.user_tags);
   const isColunista = tags.includes("colunistas");
@@ -548,13 +563,23 @@ function formatPost(row, full) {
   const id8 = String(row.id || "").slice(0, 8);
   const slug = slugify(titulo) || "materia";
   const conteudo = row.conteudo || "";
-  const resumo = clean(row.comentario_fixado || stripHtml(conteudo).slice(0, 220));
+  // 27/12/2026 — mesma causa raiz do fix em api/article.js (PR #1107): sem
+  // comentario_fixado próprio, o fallback de 220 chars crus do conteúdo
+  // incluía o cabeçalho "COLUNA Nome/@handle/data" das colunas, grudado no
+  // texto real. Com a geração automática de frase fixada (api/manage.js,
+  // gerarResumoAutomatico) aplicada em toda coluna nova, este fallback só
+  // deveria disparar pra posts antigos ainda não corrigidos — removido o
+  // cabeçalho antes de cortar, por segurança (mesma lógica de
+  // removerCabecalhoRodapeColunaAntigo em api/manage.js, duplicada aqui sem
+  // import cruzado, mesmo padrão já usado no projeto).
+  const conteudoParaResumo = isColunista ? removerCabecalhoColunaParaResumo(conteudo) : conteudo;
+  const resumo = clean(row.comentario_fixado || stripHtml(conteudoParaResumo).slice(0, 220));
   const data = row.published_at || row.created_at || row.updated_at || new Date().toISOString();
 
   return {
     id: row.id,
     titulo,
-    comentario_fixado: row.comentario_fixado || resumo,
+    comentario_fixado: resumo,
     conteudo: full ? conteudo : undefined,
     imagem: safeImage(row.imagem),
     video: full ? (row.video_url || "") : undefined,
