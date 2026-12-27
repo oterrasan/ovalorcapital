@@ -5029,20 +5029,29 @@ async function handleAplicarPadraoColuna(req, res, body) {
 }
 // 27/12/2026 — Roberto: "e se tiver erro, o sistema deve arrumar". Corrige em
 // lote todo post de colunista (publicado ou pendente) sem frase fixada
-// própria (comentario_fixado nulo/vazio) — remove primeiro o cabeçalho/
-// rodapé de coluna já gravado (removerCabecalhoRodapeColunaAntigo), pra
-// nunca repetir a contaminação do bug original (COLUNA Nome/@handle/data
-// grudado no resumo), e gera um resumo real a partir só do texto da coluna.
-// Nunca toca em conteudo/status/approved — só o campo comentario_fixado.
+// própria, ou com uma contaminada pelo bug original (começando com "COLUNA "
+// — sinal de que algum caminho antigo gravou o cabeçalho junto). Busca TODO
+// post de colunista e filtra em JS (não via `.or("comentario_fixado.eq.")`
+// do PostgREST — achado real: esse filtro NÃO casa valor vazio de forma
+// confiável, 1ª rodada corrigiu 22 posts mas deixou passar pelo menos 1 que
+// seguia com comentario_fixado="" na hora — filtrar em memória garante que
+// nenhum candidato escapa por um detalhe de sintaxe do PostgREST). Remove
+// primeiro o cabeçalho/rodapé de coluna já gravado
+// (removerCabecalhoRodapeColunaAntigo) antes de gerar o resumo, pra nunca
+// repetir a contaminação. Nunca toca em conteudo/status/approved — só o
+// campo comentario_fixado.
 async function handleCorrigirComentarioFixadoColunas(req, res, body) {
   if (!checkAdmin(req, body)) return res.status(401).json({ ok: false, error: "unauthorized" });
   const { data, error } = await supabase.from("posts")
     .select("id,conteudo,comentario_fixado")
     .eq("publish_method", "colunista")
-    .or("comentario_fixado.is.null,comentario_fixado.eq.")
     .limit(500);
   if (error) return res.status(500).json({ ok: false, error: error.message });
-  const candidatos = data || [];
+  const todos = data || [];
+  const candidatos = todos.filter(post => {
+    const cf = String(post.comentario_fixado || "").trim();
+    return !cf || /^COLUNA\b/i.test(cf);
+  });
   let corrigidos = 0;
   const falhas = [];
   for (const post of candidatos) {
@@ -5055,7 +5064,7 @@ async function handleCorrigirComentarioFixadoColunas(req, res, body) {
     if (upErr) { falhas.push(post.id); continue; }
     corrigidos++;
   }
-  return res.status(200).json({ ok: true, candidatos: candidatos.length, corrigidos, falhas: falhas.length, falha_ids: falhas });
+  return res.status(200).json({ ok: true, total_colunas: todos.length, candidatos: candidatos.length, corrigidos, falhas: falhas.length, falha_ids: falhas });
 }
 // 06/12/2026 — correção em lote dos posts pendentes de colunista: nenhuma
 // action existente atualiza só o `conteudo` sem também forçar status=
