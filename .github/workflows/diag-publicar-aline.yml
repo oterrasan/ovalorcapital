@@ -1,0 +1,56 @@
+name: Diag - Publicar coluna oficial Aline Penedo Garcia
+
+# One-off (mesmo padrão diag-*.yml já usado no projeto: criado numa branch
+# claude/*, rodado via workflow_dispatch, resultado confirmado nos logs,
+# deletado depois). Publica a coluna "A política das promessas..." via
+# action=admin_colunista_post (api/manage.js, já existente em produção),
+# que aplica o template oficial de colunistas (wrapColunaConteudo) e
+# publica diretamente (status:publicado, approved:true).
+
+on:
+  workflow_dispatch:
+
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Publicar coluna da Aline Penedo Garcia
+        env:
+          OVC_ADMIN_TOKEN: ${{ secrets.OVC_ADMIN_TOKEN }}
+        run: |
+          cat > /tmp/corpo.txt <<'CORPO_EOF'
+          Existe uma diferença enorme entre prometer governar para o povo e, de fato, entregar resultados à população.
+
+          Durante as campanhas, não faltam discursos grandiosos, promessas de prosperidade e palavras bonitas. Mas, depois de eleito, o que acontece com tudo aquilo que foi prometido?
+
+          O Brasil precisa de menos discursos e mais resultados. Afinal, como explicar que um projeto político que esteve à frente do país por tantos anos ainda seja questionado por problemas tão persistentes em áreas essenciais como saúde, educação e segurança pública?
+
+          Até quando o cidadão terá de conviver com hospitais sobrecarregados, uma educação que precisa avançar e uma população que clama por segurança?
+
+          Não se trata de esquerda ou direita. Trata-se de responsabilidade com o dinheiro público e respeito com quem trabalha, paga impostos e espera o mínimo: dignidade e qualidade de vida.
+
+          O brasileiro não precisa de governantes que vendam sonhos a cada eleição. Precisa de representantes que apresentem resultados, assumam responsabilidades e cumpram aquilo que prometeram.
+
+          Afinal, governar não é fazer discursos para conquistar aplausos. É assumir compromissos e responder por eles.
+
+          Promessas podem conquistar votos, mas são os resultados que justificam a confiança de um povo.
+          CORPO_EOF
+          python3 - <<'PY_EOF'
+          import json
+          corpo = open('/tmp/corpo.txt', encoding='utf-8').read()
+          payload = {
+            "action": "admin_colunista_post",
+            "nome_colunista": "Aline Penedo Garcia",
+            "titulo": "A política das promessas: até quando o brasileiro vai acreditar?",
+            "conteudo": corpo,
+            "imagem": "https://yntwvfcxjardzafdqanj.supabase.co/storage/v1/object/public/posts-images/colunistas/aline-penedo-garcia.webp"
+          }
+          json.dump(payload, open('/tmp/payload.json', 'w', encoding='utf-8'))
+          PY_EOF
+          response=$(curl -sS -X POST "https://www.ovalorcapital.com.br/api/manage" \
+            -H "Content-Type: application/json" \
+            -H "Authorization: Bearer ${OVC_ADMIN_TOKEN}" \
+            --data-binary @/tmp/payload.json \
+            --max-time 55)
+          echo "RESULT: $response"
