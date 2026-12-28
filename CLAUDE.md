@@ -1,3 +1,74 @@
+## 28/12/2026 — COLUNA DA ALINE PUBLICADA + COLUNISTAS VÃO PRO FEED NA HORA
+
+**1) Coluna nova da Aline Penedo Garcia publicada:** "A política das
+promessas: até quando o brasileiro vai acreditar?" — publicada direto
+no portal via `action=admin_colunista_post` (template oficial aplicado:
+cabeçalho "COLUNA Aline Penedo Garcia / @alinepenedogarcia / data" +
+rodapé de opinião, `comentario_fixado`/SEO gerados automaticamente),
+usando a foto de perfil dela como imagem (sem foto própria fornecida
+pelo Roberto — mesmo precedente real já usado antes num post dela).
+Publicada no Feed do Instagram @ovalorcapital às 18:55 UTC
+(`ig:17921932386490978`), com collab automática (@alinepenedogarcia).
+
+**2) `action=ig_priority_enqueue` criada (PR #1119):** contraparte
+server-side do enfileiramento manual no Feed prioritário — antes só
+dava pra enfileirar pelo navegador do Roberto (grava direto
+`metrics.instagram_priority` via Supabase client do admin). Agora dá
+pra fazer isso via API/workflow também. Mesma validação e mesmo formato
+(`{order}`) já usados em `handleIgPriorityPublish` — zero mudança na
+lógica de seleção/publicação.
+
+**3) 🚨 Roberto pediu explicitamente — IMPLEMENTADO (PR #1121):**
+> "programe as colunas da Simone para irem pro instagram, assim que
+> publicadas no portal. todos os colunistas devem ter este
+> comportamento. ok? receberem colabs, teremo template correto de
+> colunista e é isso."
+
+Nova função `_autoPublicarColunaNoInstagramSeAplicavel(post)` em
+`api/manage.js`, chamada a partir de **todo** caminho que publica uma
+coluna no portal:
+- `handleApprovePortal` — ações `aprovar`, `editar_aprovar`,
+  `aprovar_lote` (aprovação manual de uma coluna que um colunista
+  submeteu pelo próprio login, fluxo normal e mais comum)
+- `handleAdminColunistaPost` (publicação direta pelo admin, sem passar
+  por aprovação — caminho usado pra publicar a coluna da Aline acima)
+
+Assim que uma coluna vira `status:publicado` no portal, por **qualquer**
+um desses dois caminhos, ela é publicada no Feed do Instagram **na
+hora** — sem esperar o próximo ciclo do cron `ig_auto_publish` (30min,
+escolhe candidatos por ordem própria e podia demorar bem mais que isso
+pra chegar numa coluna específica). Reusa 100% `_feedPublicarAgora` —
+o template oficial de colunista (selo, foto circular, nome) e a collab
+(`collaboratorForColunista`, já mapeada pra todos os 10 colunistas
+ativos em `COLUNISTA_INSTAGRAM`) são resolvidos lá dentro, sem duplicar
+nenhuma lógica. Vale pra **todos os colunistas** da
+`ALLOWED_COLUNISTAS_SLUGS` (Roberto Terrasan, Beta Ferreira, Adriana
+Ferreira, Michele Froiz, Marcos Pizzolatto, Taisa da Fonseca, Flávio
+Breghiroli, Aline Penedo Garcia, Simone Benvindo, Juliana Simas), não só
+a Simone — exatamente como pedido ("todos os colunistas devem ter este
+comportamento"). Guards (nunca derruba a publicação da coluna no portal
+se o Instagram falhar — sempre best-effort, try/catch): exige imagem
+pública, nunca republica o que já foi (mesma checagem
+`_jaPublicadoOuReservadoNoInstagram` usada em todo o resto do sistema),
+respeita reserva de Reel e o limite diário por conta já configurado.
+
+**4) Coluna antiga da Simone ("5 passos para manter o autocuidado em
+dia durante as férias de verão", publicada 26/12) que ainda não tinha
+ido pro Feed:** enfileirada manualmente via `ig_priority_enqueue` (já
+existia antes da feature acima — por isso precisou do empurrão manual
+desta vez; qualquer coluna nova a partir de agora não precisa mais
+disso). Publicação confirmada pela fila prioritária, que roda sozinha
+via **cron do Vercel a cada 5min** (`vercel.json` →
+`action=ig_priority_publish`, já confirmado funcionando em produção).
+
+**Descoberta útil confirmada nesta sessão:** `action=ig_priority_publish`
+já roda automaticamente a cada 5 minutos via cron do Vercel
+(`vercel.json`), autenticado com a senha hardcoded de fallback — **não**
+precisa de `OVC_ADMIN_TOKEN`/GitHub Actions pra isso, só pra chamadas
+manuais pontuais feitas fora do Vercel (como as desta sessão).
+
+---
+
 ## 13-22/12/2026 — RESUMO DOS ÚLTIMOS 10 DIAS (todos os projetos: OVC + Brasil ON)
 
 > Escrito a pedido explícito de Roberto ("atualilze tudo o que foi feito em
