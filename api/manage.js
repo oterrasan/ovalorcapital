@@ -301,6 +301,7 @@ export default async function handler(req, res) {
     if (action === "create_colunista") return handleCreateColunista(req, res, body);
     if (action === "login_colunista") return handleLoginColunista(req, res, body);
     if (action === "update_colunista_photo") return handleUpdateColunistaPhoto(req, res, body);
+    if (action === "upload_colunista_photo_b64") return handleUploadColunistaPhotoB64(req, res, body);
     if (action === "fetch_ig_profile_photo") return handleFetchIgProfilePhoto(req, res, body);
     if (action === "ig_reset_post") return handleIgResetPost(req, res, body);
     if (action === "toggle_colunista") return handleToggleColunista(req, res, body);
@@ -5325,6 +5326,34 @@ async function handleUpdateColunistaPhoto(req, res, body) {
   if (!slug || !foto) return res.status(400).json({ error: "slug/nome e foto_url obrigatorios" });
   await savePhoto(slug, foto);
   return res.status(200).json({ ok: true, slug, foto_url: foto });
+}
+
+// 28/12/2026 — Roberto mandou a foto real da Simone e da Juliana direto no
+// chat (arquivo local, não URL pública) depois que fetch_ig_profile_photo
+// foi bloqueado pela permissão da Meta (ver comentário ali). Faltava um
+// jeito de subir bytes de imagem direto pro Storage dos colunistas sem
+// depender de uma URL de origem já pública (processAndSaveImage exige
+// isso) — ação reutilizável, não pontual: serve pra qualquer upload
+// futuro de foto de colunista direto por aqui.
+const COLUNISTA_PHOTO_MIME = { jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", webp: "image/webp" };
+async function handleUploadColunistaPhotoB64(req, res, body) {
+  if (!checkAdmin(req, body)) return res.status(401).json({ ok: false, error: "unauthorized" });
+  const slug = slugify(body?.slug || body?.nome || "");
+  const dataB64 = String(body?.data_base64 || "");
+  const ext = String(body?.ext || "jpg").toLowerCase().replace(/[^a-z]/g, "");
+  if (!slug || !dataB64) return res.status(400).json({ ok: false, error: "slug_e_data_base64_obrigatorios" });
+  const mime = COLUNISTA_PHOTO_MIME[ext] || "image/jpeg";
+  try {
+    const buffer = Buffer.from(dataB64, "base64");
+    const path = `colunistas/${slug}.${ext}`;
+    const { error: upErr } = await supabase.storage.from("posts-images").upload(path, buffer, { contentType: mime, upsert: true });
+    if (upErr) return res.status(500).json({ ok: false, error: upErr.message });
+    const fotoUrl = `${SUPABASE_URL}/storage/v1/object/public/posts-images/${path}`;
+    await savePhoto(slug, fotoUrl);
+    return res.status(200).json({ ok: true, slug, foto_url: fotoUrl });
+  } catch (e) {
+    return res.status(500).json({ ok: false, error: redactSecrets(e?.message || String(e)) });
+  }
 }
 
 // 28/12/2026 — Roberto, furioso: template oficial de colunista (retrato
