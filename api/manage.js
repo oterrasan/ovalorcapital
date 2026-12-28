@@ -301,6 +301,7 @@ export default async function handler(req, res) {
     if (action === "create_colunista") return handleCreateColunista(req, res, body);
     if (action === "login_colunista") return handleLoginColunista(req, res, body);
     if (action === "update_colunista_photo") return handleUpdateColunistaPhoto(req, res, body);
+    if (action === "fetch_ig_profile_photo") return handleFetchIgProfilePhoto(req, res, body);
     if (action === "toggle_colunista") return handleToggleColunista(req, res, body);
     if (action === "delete_colunista") return handleDeleteColunista(req, res, body);
     if (action === "submit_colunista_post") return handleSubmitColunistaPost(req, res, body);
@@ -5292,6 +5293,47 @@ async function handleUpdateColunistaPhoto(req, res, body) {
   if (!slug || !foto) return res.status(400).json({ error: "slug/nome e foto_url obrigatorios" });
   await savePhoto(slug, foto);
   return res.status(200).json({ ok: true, slug, foto_url: foto });
+}
+
+// 28/12/2026 — Roberto, furioso: template oficial de colunista (retrato
+// circular + nome/cargo) não saiu na publicação da Simone no Feed. Causa
+// raiz real: resolveColunistaFeedSignature() exige foto cadastrada em
+// COLUNISTAS_PHOTOS/storage (ver comentário ali — "institucional continua
+// sem nenhum bloco, de propósito") e Simone (e Juliana) nunca tiveram foto
+// cadastrada (confirmado via list_colunistas: foto_url null pras 2, vs as
+// outras 8 com .webp no storage). Não é bug da feature de auto-publish —
+// é dado faltante. Esta action busca a foto de perfil PÚBLICA e REAL do
+// Instagram do colunista (nunca inventa/chuta imagem) via Business
+// Discovery da Graph API, usando o token de qualquer conta ativa já
+// conectada — e já salva em COLUNISTAS_PHOTOS quando `slug` é passado.
+// BASE da Graph API duplicada aqui de propósito (mesmo valor de
+// core/instagram.js) — ver nota na linha ~27: nunca importar aquele
+// módulo aqui (import cruzado pesado).
+async function handleFetchIgProfilePhoto(req, res, body) {
+  if (!checkAdmin(req, body)) return res.status(401).json({ ok: false, error: "unauthorized" });
+  const username = String(body?.username || req.query?.username || "").trim().replace(/^@/, "");
+  if (!username) return res.status(400).json({ ok: false, error: "missing_username" });
+  const { data: accounts, error: accErr } = await supabase
+    .from("ig_accounts").select("ig_user_id,token").eq("active", true)
+    .not("token", "is", null).not("ig_user_id", "is", null).limit(1);
+  if (accErr) return res.status(500).json({ ok: false, error: accErr.message });
+  const viewer = accounts?.[0];
+  if (!viewer) return res.status(404).json({ ok: false, error: "nenhuma_conta_ig_ativa" });
+  try {
+    const fields = `business_discovery.username(${encodeURIComponent(username)}){profile_picture_url,username}`;
+    const url = `https://graph.facebook.com/v25.0/${viewer.ig_user_id}?fields=${fields}&access_token=${encodeURIComponent(viewer.token)}`;
+    const resp = await fetch(url);
+    const json = await resp.json();
+    const fotoUrl = json?.business_discovery?.profile_picture_url || null;
+    if (!resp.ok || !fotoUrl) {
+      return res.status(502).json({ ok: false, error: redactSecrets(JSON.stringify(json?.error || json || {})) });
+    }
+    const slug = slugify(body?.slug || body?.nome || "");
+    if (slug) await savePhoto(slug, fotoUrl);
+    return res.status(200).json({ ok: true, username, foto_url: fotoUrl, slug: slug || null, salvo: !!slug });
+  } catch (e) {
+    return res.status(500).json({ ok: false, error: redactSecrets(e?.message || String(e)) });
+  }
 }
 
 async function savePhoto(slug, foto) {
