@@ -726,7 +726,7 @@ async function handleApprovePortal(res, body) {
   // brasilon_posts (mirrorPostToBrasilOn descarta sozinho o que não classifica
   // — ver core/brasilonMirror.js). .select() extra pra pegar a linha completa
   // sem precisar de uma segunda query.
-  const MIRROR_COLS = "id,titulo,conteudo,comentario_fixado,imagem,metrics,user_tags,subcategoria_slug,created_at,published_at,updated_at";
+  const MIRROR_COLS = "id,titulo,conteudo,comentario_fixado,imagem,metrics,user_tags,subcategoria_slug,created_at,published_at,updated_at,ig_id,ig_account_id,publish_method";
 
   if (action === "aprovar" && id) {
     if ((await _idsVideoOnly([id])).has(id)) {
@@ -736,6 +736,7 @@ async function handleApprovePortal(res, body) {
     if (error) throw error;
     await mirrorPostToBrasilOn(data);
     await pingGoogleIndexing(buildArticleUrl(data));
+    await _autoPublicarColunaNoInstagramSeAplicavel(data);
     return res.status(200).json({ ok: true, action: "aprovado", id });
   }
 
@@ -759,6 +760,7 @@ async function handleApprovePortal(res, body) {
     if (error) throw error;
     await mirrorPostToBrasilOn(data);
     await pingGoogleIndexing(buildArticleUrl(data));
+    await _autoPublicarColunaNoInstagramSeAplicavel(data);
     return res.status(200).json({ ok: true, action: "editado_aprovado", id });
   }
 
@@ -771,6 +773,7 @@ async function handleApprovePortal(res, body) {
     if (error) throw error;
     await Promise.all((data || []).map(row => mirrorPostToBrasilOn(row)));
     await Promise.all((data || []).map(row => pingGoogleIndexing(buildArticleUrl(row))));
+    await Promise.all((data || []).map(row => _autoPublicarColunaNoInstagramSeAplicavel(row)));
     return res.status(200).json({ ok: true, action: "lote_aprovado", total: idsPermitidos.length, bloqueados_video_only: bloqueados.size });
   }
 
@@ -2069,6 +2072,64 @@ async function _feedPublicarAgora(post, account, opts, templateAtual) {
     } catch (_) {}
     await writeLog("error", `${logTag} @${username} falhou: ${safeError}`);
     return { ok: false, error: safeError, post_id: post.id, account_id: account.id, username };
+  }
+}
+
+// 28/12/2026 — Roberto: "programe as colunas... para irem pro instagram,
+// assim que publicadas no portal. todos os colunistas devem ter este
+// comportamento... receberem colabs, teremo template correto de
+// colunista e é isso." Chamada a partir de TODO caminho que publica uma
+// coluna no portal (handleApprovePortal: aprovar/editar_aprovar/
+// aprovar_lote; e handleAdminColunistaPost, que publica direto sem
+// passar por aprovação) — publica no Feed do Instagram NA HORA, sem
+// esperar o próximo ciclo do ig_auto_publish (cron de 30min, que escolhe
+// candidatos por ordem própria e pode demorar bem mais que isso pra
+// chegar numa coluna específica). Reusa 100% _feedPublicarAgora — o
+// template oficial de colunista (selo, foto circular, nome) e a collab
+// (collaboratorForColunista) já são resolvidos lá dentro, sem duplicar
+// nada. Nunca publica 2x: _jaPublicadoOuReservadoNoInstagram já cobre
+// esse caso. Sempre best-effort — uma falha aqui NUNCA pode derrubar a
+// publicação da coluna no portal, por isso o try/catch externo.
+async function _autoPublicarColunaNoInstagramSeAplicavel(post) {
+  try {
+    if (!post) return;
+    const slug = String(post.subcategoria_slug || "").trim().toLowerCase();
+    if (!ALLOWED_COLUNISTAS_SLUGS.includes(slug)) return;
+    if (!/^https?:\/\//i.test(String(post.imagem || ""))) {
+      await writeLog("info", `[colunista-auto] ${post.id} sem imagem pública — não publicado no Feed`);
+      return;
+    }
+    const metrics = parseJsonMaybe(post.metrics, {});
+    if (_jaPublicadoOuReservadoNoInstagram(post, metrics)) return;
+    const reelTemplate = _reelsTemplate(post.metrics);
+    if (reelTemplate && reelTemplate.status !== "embed_only" && !reelTemplate.exhausted) return;
+
+    const settings = await _igAutoConfig();
+    let account = null;
+    if (post.ig_account_id) {
+      const { data } = await supabase.from("ig_accounts").select("*").eq("id", String(post.ig_account_id)).eq("active", true).not("token", "is", null).maybeSingle();
+      account = data || null;
+    }
+    if (!account) {
+      const { data } = await supabase.from("ig_accounts").select("*").eq("username", settings.feedPublisher || "ovalorcapital").eq("active", true).not("token", "is", null).limit(1);
+      account = data?.[0] || null;
+    }
+    if (!account) {
+      await writeLog("error", `[colunista-auto] ${post.id} sem conta ativa pra publicar`);
+      return;
+    }
+
+    const hasAccountLimit = account.limite_diario !== null && account.limite_diario !== undefined && String(account.limite_diario).trim() !== "";
+    const accountLimitRaw = hasAccountLimit ? Number(account.limite_diario) : settings.dailyLimit;
+    const accountLimit = Number.isFinite(accountLimitRaw) ? Math.max(0, Math.floor(accountLimitRaw)) : 0;
+    if (accountLimit > 0 && (await _igAutoContarHoje(account.id)) >= accountLimit) {
+      await writeLog("info", `[colunista-auto] ${post.id} adiado — limite diário da conta atingido`);
+      return;
+    }
+
+    await _feedPublicarAgora(post, account, { logTag: "[colunista-auto]", publishedVia: "colunista_auto_publish" }, null);
+  } catch (e) {
+    await writeLog("error", "[colunista-auto] falha inesperada: " + redactSecrets(e?.message || String(e)));
   }
 }
 
@@ -5345,6 +5406,7 @@ async function handleAdminColunistaPost(req, res, body) {
 
   const { data: saved, error: saveErr } = await supabase.from("posts").insert(post).select("id").maybeSingle();
   if (saveErr) return res.status(500).json({ ok: false, error: saveErr.message });
+  await _autoPublicarColunaNoInstagramSeAplicavel({ ...post, id: saved?.id, ig_id: null, ig_account_id: null });
   return res.status(200).json({ ok: true, id: saved?.id });
 }
 
