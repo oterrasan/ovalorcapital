@@ -302,6 +302,7 @@ export default async function handler(req, res) {
     if (action === "login_colunista") return handleLoginColunista(req, res, body);
     if (action === "update_colunista_photo") return handleUpdateColunistaPhoto(req, res, body);
     if (action === "fetch_ig_profile_photo") return handleFetchIgProfilePhoto(req, res, body);
+    if (action === "ig_reset_post") return handleIgResetPost(req, res, body);
     if (action === "toggle_colunista") return handleToggleColunista(req, res, body);
     if (action === "delete_colunista") return handleDeleteColunista(req, res, body);
     if (action === "submit_colunista_post") return handleSubmitColunistaPost(req, res, body);
@@ -2949,6 +2950,37 @@ async function handleIgPriorityEnqueue(req, res, body) {
   const { error: upErr } = await supabase.from("posts").update({ metrics: novosMetrics }).eq("id", id);
   if (upErr) return res.status(500).json({ ok: false, error: upErr.message });
   return res.status(200).json({ ok: true, id, enfileirado: true });
+}
+
+// 28/12/2026 — Roberto deletou manualmente, pelo app do Instagram, uma
+// publicação do Feed que saiu sem o template oficial de colunista (ver
+// handleFetchIgProfilePhoto acima: Simone/Juliana sem foto cadastrada) —
+// "EU JA DELETEI O POST DO INSTGRAM! FACA MANUALMENTE". Nosso banco
+// continua achando que já foi publicado (post.ig_id/ig_account_id e
+// metrics.instagram seguem setados), e _jaPublicadoOuReservadoNoInstagram
+// bloquearia qualquer nova tentativa de publicar a mesma coluna — mesmo
+// depois de corrigir a causa raiz (foto). Ação genérica e reutilizável
+// (não é fix pontual — útil sempre que Roberto deletar um post do IG e
+// quiser que o sistema publique de novo): zera só os campos de controle
+// de publicação no Instagram, nunca mexe no conteúdo/imagem/status do
+// post no portal.
+async function handleIgResetPost(req, res, body) {
+  if (!checkAdmin(req, body)) return res.status(401).json({ ok: false, error: "unauthorized" });
+  const id = String(body?.id || req.query?.id || "");
+  if (!id) return res.status(400).json({ ok: false, error: "missing_params" });
+  const { data: post, error: findErr } = await supabase.from("posts").select("id,metrics").eq("id", id).maybeSingle();
+  if (findErr) return res.status(500).json({ ok: false, error: findErr.message });
+  if (!post) return res.status(404).json({ ok: false, error: "not_found" });
+  const metricsAtual = parseJsonMaybe(post.metrics, {});
+  delete metricsAtual.instagram;
+  delete metricsAtual.instagram_reel;
+  delete metricsAtual.instagram_priority;
+  delete metricsAtual.instagram_feed_template;
+  const { error: upErr } = await supabase.from("posts")
+    .update({ ig_id: null, ig_account_id: null, metrics: metricsAtual })
+    .eq("id", id);
+  if (upErr) return res.status(500).json({ ok: false, error: upErr.message });
+  return res.status(200).json({ ok: true, id, resetado: true });
 }
 
 // ══════════════════════════════════════════════════════
