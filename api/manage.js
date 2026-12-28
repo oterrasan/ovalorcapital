@@ -1825,9 +1825,18 @@ async function handleIgPreview(req, res, body) {
   const postId = String(body.post_id || "").trim();
   if (!postId) return res.status(400).json({ ok: false, error: "post_id_obrigatorio" });
 
+  // 28/12/2026 — mesma classe de bug do PR #1088 (handlers de ajuste/
+  // remontagem manual da imagem perdiam o selo COLUNISTA + foto + nome
+  // porque o select() não trazia subcategoria_slug): este preview também
+  // não trazia, então nunca mostrava o retrato de colunista — mesmo com
+  // foto já cadastrada — enquanto a publicação de verdade (outro select,
+  // já correto) saía certa. Roberto pediu pra ver o preview ANTES de
+  // publicar depois do post da Simone ter saído sem o retrato por falta
+  // de foto cadastrada (já corrigido) — sem subcategoria_slug aqui, o
+  // preview mentiria mesmo já estando tudo certo.
   const { data: post, error } = await supabase
     .from("posts")
-    .select("id,titulo,imagem,conteudo,status,approved")
+    .select("id,titulo,imagem,conteudo,status,approved,subcategoria_slug")
     .eq("id", postId)
     .single();
   if (error || !post) return res.status(404).json({ ok: false, error: "materia_nao_encontrada" });
