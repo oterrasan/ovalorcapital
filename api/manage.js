@@ -310,6 +310,7 @@ export default async function handler(req, res) {
     if (action === "ig_auto_publish") return handleIgAutoPublish(req, res, body);
     if (action === "ig_collab_auto_process") return handleIgCollabAutoProcess(req, res, body);
     if (action === "ig_priority_publish") return handleIgPriorityPublish(req, res, body);
+    if (action === "ig_priority_enqueue") return handleIgPriorityEnqueue(req, res, body);
     if (action === "reels_publish") return handleReelsPublish(req, res, body);
     if (action === "reels_aprovar") return handleReelsAprovar(req, res, body);
     if (action === "feed_aprovar") return handleFeedAprovar(req, res, body);
@@ -2863,6 +2864,29 @@ async function handleIgPriorityPublish(req, res, body) {
     await writeLog("error", "[ig-priority] falha na execução: " + safeError);
     return res.status(200).json({ ok: false, error: safeError });
   }
+}
+
+// 28/12/2026 — contraparte server-side do "ENFILEIRAR" que
+// handleIgPriorityPublish (acima) já documentava como feito "direto do
+// admin (grava metrics.instagram_priority via o client Supabase que o
+// admin já usa pra tudo)". Faltava uma forma de fazer isso fora do
+// navegador do Roberto (ex: logo depois de publicar uma coluna nova por
+// este mesmo caminho administrativo) — esta action só grava o mesmo
+// campo, mesmo formato ({order}), sem duplicar nenhuma lógica de seleção
+// ou publicação (isso continua 100% em handleIgPriorityPublish).
+async function handleIgPriorityEnqueue(req, res, body) {
+  if (!checkAdmin(req, body)) return res.status(401).json({ ok: false, error: "unauthorized" });
+  const id = String(body?.id || req.query?.id || "");
+  if (!id) return res.status(400).json({ ok: false, error: "missing_params" });
+  const { data: post, error: findErr } = await supabase.from("posts").select("id,metrics,imagem").eq("id", id).maybeSingle();
+  if (findErr) return res.status(500).json({ ok: false, error: findErr.message });
+  if (!post) return res.status(404).json({ ok: false, error: "not_found" });
+  if (!/^https?:\/\//i.test(String(post.imagem || ""))) return res.status(400).json({ ok: false, error: "post_sem_imagem_publica" });
+  const metricsAtual = parseJsonMaybe(post.metrics, {});
+  const novosMetrics = { ...metricsAtual, instagram_priority: { order: Date.now() } };
+  const { error: upErr } = await supabase.from("posts").update({ metrics: novosMetrics }).eq("id", id);
+  if (upErr) return res.status(500).json({ ok: false, error: upErr.message });
+  return res.status(200).json({ ok: true, id, enfileirado: true });
 }
 
 // ══════════════════════════════════════════════════════
