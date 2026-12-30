@@ -340,6 +340,7 @@ export default async function handler(req, res) {
     if (action === "aplicar_padrao_coluna") return handleAplicarPadraoColuna(req, res, body);
     if (action === "corrigir_comentario_fixado_colunas") return handleCorrigirComentarioFixadoColunas(req, res, body);
     if (action === "editar_conteudo") return handleEditarConteudo(req, res, body);
+    if (action === "set_post_imagem") return handleSetPostImagem(req, res, body);
     if (action === "get_post") return handleGetPost(req, res, body);
     if (action === "listar_pendentes_colunista") return handleListarPendentesColunista(req, res, body);
     if (action === "reprocessar_imagem_coluna") return handleReprocessarImagemColuna(req, res, body);
@@ -5225,6 +5226,24 @@ async function handleEditarConteudo(req, res, body) {
   const { error } = await supabase.from("posts").update({ conteudo: body.conteudo, updated_at: new Date().toISOString() }).eq("id", id);
   if (error) return res.status(500).json({ ok: false, error: error.message });
   return res.status(200).json({ ok: true, id });
+}
+
+// 30/12/2026 — simétrica a handleEditarConteudo, mas pra imagem: publicar
+// uma coluna SEM imagem faz _autoPublicarColunaNoInstagramSeAplicavel
+// pular o Instagram sozinho (exige post.imagem público — ver comentário
+// ali). Usado de propósito pra separar "publicar no portal" de "publicar
+// no Instagram" quando Roberto quer validar a arte antes (coluna de
+// estreia de um colunista, por ex.) — publica sem imagem, confirma o
+// texto, só então seta a foto aqui, e o Instagram é disparado manualmente
+// depois (ig_priority_enqueue+publish), nunca na mesma chamada.
+async function handleSetPostImagem(req, res, body) {
+  if (!checkAdmin(req, body)) return res.status(401).json({ ok: false, error: "unauthorized" });
+  const id = String(body?.id || "");
+  const imagem = String(body?.imagem || "").trim();
+  if (!id || !/^https?:\/\//i.test(imagem)) return res.status(400).json({ ok: false, error: "id_e_imagem_publica_obrigatorios" });
+  const { error } = await supabase.from("posts").update({ imagem, updated_at: new Date().toISOString() }).eq("id", id);
+  if (error) return res.status(500).json({ ok: false, error: error.message });
+  return res.status(200).json({ ok: true, id, imagem });
 }
 // 06/12/2026 — simétrica a handleEditarConteudo: ler 1 post por id, com
 // autenticação de admin (não precisa de sessão/token de colunista como
